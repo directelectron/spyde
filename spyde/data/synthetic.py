@@ -19,7 +19,7 @@ Design rules, inherited from the ``si_grains`` / ``movie`` test data:
 * **Ground truth in metadata** under ``Spyde.synthetic``.
 
 Nothing here imports torch, exspy or kikuchipy — generators are plain numpy so
-they work in every environment, including CI without the optional extras.
+they work in every environment, including one missing those packages.
 """
 from __future__ import annotations
 
@@ -96,12 +96,12 @@ def ground_truth(sig) -> dict:
 
 def _try_signal_type(sig, signal_type: str) -> None:
     """``set_signal_type`` needs the matching HyperSpy extension (exspy for
-    EELS/EDS, kikuchipy for EBSD). Those are OPTIONAL extras, so a plain
-    install must still get usable data — it just stays a generic Signal1D/2D.
+    EELS/EDS, kikuchipy for EBSD). An environment missing one
+    must still get usable data — it just stays a generic Signal1D/2D.
 
     HyperSpy logs a multi-line WARNING pointing at the extensions list when the
     type is unknown. That is expected here and alarming to a user who simply
-    has not installed an extra, so it is demoted to a debug line.
+    is missing a package, so it is demoted to a debug line.
     """
     import logging as _logging
     hs_io = _logging.getLogger("hyperspy.io")
@@ -110,7 +110,7 @@ def _try_signal_type(sig, signal_type: str) -> None:
     try:
         sig.set_signal_type(signal_type)
         if type(sig).__name__ in ("Signal1D", "Signal2D"):
-            log.debug("signal_type %r unavailable (optional extra not "
+            log.debug("signal_type %r unavailable (its package is not "
                       "installed); left as %s", signal_type, type(sig).__name__)
     except Exception as e:
         log.debug("set_signal_type(%s) failed: %s", signal_type, e)

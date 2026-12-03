@@ -476,7 +476,7 @@ def _make_component(cspec: ComponentSpec):
         f"unknown component kind {cspec.kind!r}. Not in hyperspy "
         f"components1d/components2d"
         + ("" if len(mods) > 2 else " (and exspy is not installed — install "
-                                    'spyde[eels] for EELS/EDS components)'))
+                                    'exspy for EELS/EDS components)'))
 
 
 def _spyde_settings(comp) -> dict:

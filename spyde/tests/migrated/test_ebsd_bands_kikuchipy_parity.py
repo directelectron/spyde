@@ -387,9 +387,8 @@ class TestBrukerConventionHoldsEverywhere:
 class TestAgainstLiveKikuchipy:
     """Regenerate the reference from kikuchipy itself, when it is installed.
 
-    kikuchipy is an OPTIONAL extra (``spyde[ebsd]``), so the captured numbers
-    above are what runs in CI. This is how they were produced and how to check
-    they are still what kikuchipy says.
+    The captured numbers above are the regression gate; this is how they were
+    produced and how to check they are still what kikuchipy says.
     """
 
     def test_reference_still_matches_kikuchipy(self):

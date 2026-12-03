@@ -85,7 +85,7 @@ def _require_exspy():
         import exspy  # noqa: F401
     except ImportError as e:
         raise MissingExtra(
-            'EELS/EDS models need exspy — install with: pip install "spyde[eels]"'
+            'EELS/EDS models need exspy — install with: pip install exspy'
         ) from e
 
 
