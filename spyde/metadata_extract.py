@@ -71,6 +71,23 @@ def build_axes_list(signal_tree: "BaseSignalTree") -> list[dict]:
     return rows
 
 
+def build_pattern_center(signal_tree: "BaseSignalTree") -> dict | None:
+    """The dock's pattern-center row for an EBSD scan, or ``None`` for any
+    other signal: ``{"x", "y", "z"}`` in Bruker's shares of the screen, and
+    whether the cross is drawn."""
+    from spyde.actions import pattern_center
+
+    signal = _displayed_signal(signal_tree)
+    if not pattern_center.has_pattern_center(signal):
+        return None
+    try:
+        x, y, z = pattern_center.read(signal)
+    except Exception as e:
+        log.debug("reading the pattern center failed: %s", e)
+        return None
+    return {"x": x, "y": y, "z": z, "shown": pattern_center.shown(signal_tree)}
+
+
 def build_units_toggle(signal_tree: "BaseSignalTree") -> dict | None:
     """What the dock's detector-units control should offer, or ``None``.
 

@@ -477,6 +477,11 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
         a.name = ("dx", "dy")[i]
     s.metadata.General.title = "Synthetic EBSD"
     _try_signal_type(s, "EBSD")
+    # Recorded where de-ebsd reads a scan's pattern center, as a real scan's
+    # is, so indexing opens with bands that line up. The detector the EBSD
+    # signal type attaches carries a default center, which would win otherwise.
+    for key, value in zip(("pc_x", "pc_y", "pc_z"), pc):
+        s.metadata.set_item(f"Acquisition_instrument.SEM.Detector.EBSD.{key}", float(value))
     _stamp(s, kind="ebsd", euler=np.stack([phi1, Phi, phi2], -1),
            pc=np.asarray(pc, float), n_bands=int(len(normals)),
            grain2_mask=grain2)

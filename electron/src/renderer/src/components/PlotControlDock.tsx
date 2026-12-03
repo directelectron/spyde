@@ -6,7 +6,7 @@
  */
 import React from 'react'
 import { useSpyDE } from '../kernel/SpyDEContext'
-import type { TreeNode, AxisRow, UnitsToggle } from '../kernel/SpyDEContext'
+import type { TreeNode, AxisRow, PatternCenter, UnitsToggle } from '../kernel/SpyDEContext'
 import type { LayerState, LayersStateMessage } from '../kernel/protocol'
 import { WORKFLOW_NODE_DRAG_MIME } from '../kernel/dnd'
 import { COLORMAPS } from '../kernel/colormaps'
@@ -178,15 +178,48 @@ function DetectorUnits({ toggle, onPick }:
   )
 }
 
+// An EBSD scan's pattern center as one more row of the axes table: X, Y, Z in
+// Bruker's shares of the screen, editable like an offset, and a toggle that
+// draws it on the pattern as a cross in the same purple.
+function PatternCenterRow({ pc, onEdit, onToggle }:
+  { pc: PatternCenter; onEdit: (field: string, value: string) => void
+    onToggle: (on: boolean) => void }) {
+  const fields = [['x', 'pc_x', pc.x], ['y', 'pc_y', pc.y], ['z', 'pc_z', pc.z]] as const
+  return (
+    <tr data-testid="pc-row">
+      <td style={styles.axRole} title="pattern center (shares of the screen)">PC</td>
+      {fields.map(([label, field, value]) => (
+        <td key={field} style={styles.axTd}>
+          <span style={styles.pcCell}>
+            <span style={styles.pcLabel}>{label.toUpperCase()}</span>
+            <EditableCell testid={`pc-${label}`} value={String(value)}
+              display={value.toFixed(3)} editable onCommit={(v) => onEdit(field, v)} />
+          </span>
+        </td>
+      ))}
+      <td style={styles.axTd}>
+        <button data-testid="pc-show" data-on={pc.shown ? 'true' : 'false'}
+          aria-pressed={pc.shown} title="Show the pattern center on the pattern"
+          onClick={() => onToggle(!pc.shown)}
+          style={pc.shown ? styles.pcShowOn : styles.pcShow}>show</button>
+      </td>
+    </tr>
+  )
+}
+
 // Editable axes calibration table. Name / scale / offset / units commit straight
 // to the dataset's axes_manager (which re-pushes every plot → the change shows in
 // the plot immediately). The dataset SHAPE lives in the Metadata panel now, so
 // there's no size column here.
 function AxesTable({ axes, onEdit, offsetPick, onToggleOffsetPick,
-                    unitsToggle, onReciprocalUnits }:
+                    unitsToggle, onReciprocalUnits,
+                    patternCenter, onPatternCenterEdit, onTogglePatternCenter }:
   { axes: AxisRow[]; onEdit: (index: number, field: string, value: string) => void
     offsetPick: boolean; onToggleOffsetPick: () => void
-    unitsToggle?: UnitsToggle | null; onReciprocalUnits: (units: string) => void }) {
+    unitsToggle?: UnitsToggle | null; onReciprocalUnits: (units: string) => void
+    patternCenter?: PatternCenter | null
+    onPatternCenterEdit: (field: string, value: string) => void
+    onTogglePatternCenter: (on: boolean) => void }) {
   const txt = (ax: AxisRow, field: keyof AxisRow) => {
     const v = ax[field]
     return v == null ? '' : String(v)
@@ -269,6 +302,10 @@ function AxesTable({ axes, onEdit, offsetPick, onToggleOffsetPick,
               ))}
             </tr>
           ))}
+          {patternCenter && (
+            <PatternCenterRow pc={patternCenter} onEdit={onPatternCenterEdit}
+              onToggle={onTogglePatternCenter} />
+          )}
         </tbody>
       </table>
       {offsetPick && (
@@ -645,6 +682,16 @@ export function PlotControlDock() {
     sendAction('set_reciprocal_units', { units }, activeId)
   }
 
+  const patternCenter = activeId != null ? state.patternCenter.get(activeId) : undefined
+  const onPatternCenterEdit = (field: string, value: string) => {
+    if (activeId == null) return
+    sendAction('set_pattern_center', { field, value }, activeId)
+  }
+  const onTogglePatternCenter = (on: boolean) => {
+    if (activeId == null) return
+    sendAction('show_pattern_center', { on }, activeId)
+  }
+
   // Instrument-metadata cell edit — same click-to-edit idiom as the axes
   // table (EditableCell). The backend resolves (group, prop) back to the
   // writable hyperspy metadata key + type (float/int/string) via the same
@@ -815,7 +862,9 @@ export function PlotControlDock() {
           <div style={styles.label}>Axes</div>
           <AxesTable axes={axes} onEdit={onAxisEdit}
             offsetPick={offsetPick} onToggleOffsetPick={onToggleOffsetPick}
-            unitsToggle={unitsToggle} onReciprocalUnits={onReciprocalUnits} />
+            unitsToggle={unitsToggle} onReciprocalUnits={onReciprocalUnits}
+            patternCenter={patternCenter} onPatternCenterEdit={onPatternCenterEdit}
+            onTogglePatternCenter={onTogglePatternCenter} />
         </div>
       )}
 
@@ -1059,6 +1108,18 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid #ffae57', background: '#ffae57', color: '#11111b',
     borderRadius: 3, width: 14, height: 14, lineHeight: '12px', fontSize: 11,
     padding: 0, cursor: 'pointer', fontWeight: 700,
+  },
+  pcCell: { display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 },
+  pcLabel: { color: '#6c7086', fontSize: 9 },
+  pcShow: {
+    border: '1px solid #45475a', background: '#1e1e2e', color: '#a6adc8',
+    borderRadius: 3, height: 14, lineHeight: '12px', fontSize: 9,
+    padding: '0 4px', cursor: 'pointer',
+  },
+  pcShowOn: {
+    border: '1px solid #c678dd', background: '#c678dd', color: '#11111b',
+    borderRadius: 3, height: 14, lineHeight: '12px', fontSize: 9,
+    padding: '0 4px', cursor: 'pointer', fontWeight: 600,
   },
   layerRow: {
     display: 'flex', flexDirection: 'column', gap: 3,
