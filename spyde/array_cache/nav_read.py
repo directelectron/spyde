@@ -80,6 +80,7 @@ def _reader_for(plot, signal, data):
         reader = EagerReader(data, signal.axes_manager.navigation_dimension)
     else:
         reader = (_try_multiangle_reader(plot, signal, data)
+                  or _try_source_view_reader(plot, signal, data)
                   or _try_per_frame_reader(plot, signal, data)
                   or _try_recipe_reader(plot, signal, data)
                   or resolve_reader(signal, data,
@@ -117,6 +118,25 @@ def _invalidate_integrator(plot) -> None:
             # A sum that will not invalidate keeps serving frames that have
             # already been dropped from the cache, so the region would go stale.
             log.warning("invalidating the region sum failed: %s", e)
+
+
+def _try_source_view_reader(plot, signal, data):
+    """A SourceViewReader for a dataset that is a view of another (Crop, scan
+    Rebin): its frames through the SOURCE's own reader, so it shows at the
+    source's speed. None when the signal is no view, or the link does not
+    reproduce it. See readers/source_view.py."""
+    from .readers.source_view import build_source_view_reader, source_view_of
+
+    view = source_view_of(signal)
+    if view is None:
+        return None
+    try:
+        source = view.source
+        source_reader = _reader_for(plot, source, source.data)
+        return build_source_view_reader(signal, data, view, source_reader)
+    except Exception as e:
+        log.debug("source-view reader resolve failed, using the dask view: %s", e)
+        return None
 
 
 def _try_per_frame_reader(plot, signal, data):

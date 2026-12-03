@@ -6,10 +6,11 @@ Two reports from using it on a 4-D scan:
   the order every 4-D dataset is described in (scan x, scan y, diffraction x,
   diffraction y);
 * after binning the scan, the pattern shown no longer matched the crosshair.
-  The navigator keeps showing the unbinned scan, so its crosshair speaks in
-  unbinned positions, and those were used as positions of the binned node:
-  scan column 6 of a scan binned by 2 read binned column 6, which holds scan
-  columns 12 and 13, and anything past the binned width clamped to its edge.
+  The navigator kept showing the unbinned scan, so its crosshair spoke in
+  unbinned positions. A scan binned now opens as its own dataset, with the
+  source's navigator binned as its navigator, so its crosshair speaks in its
+  own positions; its frames are the source's, summed through the source's
+  reader.
 
 The data here is non-square and every frame names the position it came from,
 so a swapped or mis-scaled axis shows up as a wrong number rather than as a
@@ -96,65 +97,102 @@ class TestRebinFieldOrder:
             close_session(session)
 
 
+def _newest_data_plot(session):
+    """The pattern plot of the dataset opened last (a binned or cropped view)."""
+    tree = session.signal_trees[-1]
+    return next(plot for plot in session._plots
+                if plot.signal_tree is tree and not getattr(plot, "is_navigator", False))
+
+
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
 class TestTheCrosshairReadsTheBinnedFrameUnderIt:
     def _read(self, plot, column, row):
-        from spyde.drawing.update_functions import \
-            update_from_navigation_selection
+        from spyde.drawing.update_functions import             update_from_navigation_selection
         frame = update_from_navigation_selection(
             _navigator_selector(plot), plot, np.array([[column, row]]))
         return int(np.asarray(frame)[0, 0])
 
-    def test_scan_binned_along_x_only(self, lazy):
+    def _binned(self, data, lazy, **factors):
         from spyde.actions.base import Rebin2DAction
-        data = _named_frames()
         session = _session_with(data, lazy)
+        source = _data_plot(session)
+        binned = _run(Rebin2DAction, source, **factors)
+        return session, source, binned, _newest_data_plot(session)
+
+    def test_a_binned_scan_opens_as_its_own_dataset(self, lazy):
+        session, source, binned, plot = self._binned(
+            _named_frames(), lazy, scan_x=2, scan_y=3, scale_x=1, scale_y=1)
         try:
-            plot = _data_plot(session)
-            binned = _run(Rebin2DAction, plot,
-                          scan_x=2, scan_y=1, scale_x=1, scale_y=1)
+            assert len(session.signal_trees) == 2 and plot.signal_tree.root is binned
+            assert source.signal_tree.root.data.shape[:2] == (SCAN_ROWS, SCAN_COLUMNS)
+            assert binned.data.shape[:2] == (2, 5)
+        finally:
+            close_session(session)
+
+    def test_scan_binned_along_x_only(self, lazy):
+        session, _source, binned, plot = self._binned(
+            _named_frames(), lazy, scan_x=2, scan_y=1, scale_x=1, scale_y=1)
+        try:
             expected = np.asarray(binned.data)
-            for column, row in [(0, 0), (3, 2), (6, 1), (9, 5)]:
-                assert self._read(plot, column, row) == \
-                    expected[row, column // 2, 0, 0], (
-                        f"crosshair at scan ({column}, {row}) did not read "
-                        f"binned ({column // 2}, {row})")
+            for column, row in [(0, 0), (2, 2), (3, 1), (4, 5)]:
+                assert self._read(plot, column, row) == expected[row, column, 0, 0]
         finally:
             close_session(session)
 
     def test_scan_binned_along_both_axes(self, lazy):
-        from spyde.actions.base import Rebin2DAction
-        data = _named_frames()
-        session = _session_with(data, lazy)
+        session, _source, binned, plot = self._binned(
+            _named_frames(), lazy, scan_x=5, scan_y=3, scale_x=1, scale_y=1)
         try:
-            plot = _data_plot(session)
-            binned = _run(Rebin2DAction, plot,
-                          scan_x=5, scan_y=3, scale_x=1, scale_y=1)
             expected = np.asarray(binned.data)
-            for column, row in [(0, 0), (4, 2), (5, 3), (9, 5)]:
-                assert self._read(plot, column, row) == \
-                    expected[row // 3, column // 5, 0, 0]
+            for column, row in [(0, 0), (1, 0), (0, 1), (1, 1)]:
+                assert self._read(plot, column, row) == expected[row, column, 0, 0]
         finally:
             close_session(session)
 
     def test_a_region_integrates_the_binned_positions_it_covers(self, lazy):
-        """Scan columns 4..7 of rows 2..3 are binned columns 2..3: the mean of
-        those four binned frames, each counted once."""
-        from spyde.actions.base import Rebin2DAction
-        from spyde.drawing.update_functions import \
-            update_from_navigation_selection
-        data = _named_frames().astype(np.float32)
-        session = _session_with(data, lazy)
+        from spyde.drawing.update_functions import             update_from_navigation_selection
+        session, _source, binned, plot = self._binned(
+            _named_frames().astype(np.float32), lazy, scan_x=2, scan_y=1,
+            scale_x=1, scale_y=1)
         try:
-            plot = _data_plot(session)
-            binned = _run(Rebin2DAction, plot,
-                          scan_x=2, scan_y=1, scale_x=1, scale_y=1)
-            region = np.array([[column, row] for row in (2, 3)
-                               for column in (4, 5, 6, 7)])
-            frame = update_from_navigation_selection(
-                _navigator_selector(plot), plot, region)
+            region = np.array([[column, row] for row in (2, 3) for column in (2, 3)])
+            frame = update_from_navigation_selection(_navigator_selector(plot), plot, region)
             expected = np.asarray(binned.data)[2:4, 2:4].mean(axis=(0, 1))
             np.testing.assert_allclose(np.asarray(frame), expected)
+        finally:
+            close_session(session)
+
+    def test_its_navigator_is_the_sources_binned(self, lazy):
+        """Never recomputed: the source's navigator summed in the same bins."""
+        from spyde.tests.migrated.conftest import _settle
+        session = _session_with(_named_frames(), lazy)
+        try:
+            _settle(session, 4.0)
+            from spyde.actions.base import Rebin2DAction
+            source = _data_plot(session)
+            full = np.asarray(source.signal_tree.navigator_signals["base"][-1].data).copy()
+            _run(Rebin2DAction, source, scan_x=2, scan_y=3, scale_x=1, scale_y=1)
+            result = session.signal_trees[-1]
+            navigator = np.asarray(result.navigator_signals["base"][-1].data)
+            np.testing.assert_allclose(navigator, full.reshape(2, 3, 5, 2).sum(axis=(1, 3)))
+        finally:
+            close_session(session)
+
+    def test_its_frames_are_the_sources_summed_through_its_reader(self, lazy):
+        """Scan and detector binned together: each frame is the source's
+        frames of its bin, summed by the source's reader, then binned."""
+        from spyde.array_cache.nav_read import _reader_for
+        from spyde.array_cache.readers.source_view import SourceViewReader
+        data = np.random.default_rng(0).integers(0, 50, (6, 10, 4, 4)).astype(np.uint16)
+        session, _source, binned, plot = self._binned(
+            data, lazy, scan_x=2, scan_y=3, scale_x=2, scale_y=2)
+        try:
+            reader = _reader_for(plot, binned, binned.data)
+            if lazy:
+                assert isinstance(reader, SourceViewReader)
+            expected = np.asarray(binned.data)
+            for index in [(0, 0), (1, 4), (0, 3)]:
+                np.testing.assert_array_equal(reader.read_frame(index), expected[index])
         finally:
             close_session(session)
 

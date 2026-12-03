@@ -1,0 +1,1 @@
+A cropped dataset now reads its frames through its source's reader, so it scrubs as fast as the source (about 5 ms a frame on a compressed .zspy where it took about 300 ms), and its navigator is always the source's cut to the crop, even when the detector is cropped, rather than being computed again.
