@@ -1642,7 +1642,7 @@ def fit_from_composition(session, plot, payload) -> None:
         )
     except ImportError:
         ipc.emit_error('Composition models need exspy — '
-                       'pip install "spyde[eels]"')
+                       'pip install exspy')
         return
 
     try:

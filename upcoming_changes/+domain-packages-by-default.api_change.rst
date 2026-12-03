@@ -1,0 +1,1 @@
+EELS and EDS fitting (exspy), EBSD (kikuchipy) and atom finding (atomap) are now installed with SpyDE, so their tools appear without installing anything else. The ``eels``, ``ebsd``, ``atoms`` and ``all`` extras are gone.

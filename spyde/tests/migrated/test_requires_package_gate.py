@@ -1,7 +1,7 @@
 """The `requires_package:` toolbar gate (0.3.0 Wave 0, #49).
 
-Mirrors `requires_vectors`: an action declaring an optional extra stays hidden
-until that extra is importable, so a user without `spyde[eels]` never sees a
+Mirrors `requires_vectors`: an action declaring a package stays hidden until
+that package is importable, so an environment missing exspy never shows a
 button that would raise ImportError when clicked.
 
 Both filter paths are covered. `get_toolbar_actions_for_plot` (which resolves
@@ -97,29 +97,21 @@ class TestPackagesPresent:
 
 
 class TestInstallHint:
-    @pytest.mark.parametrize("pkg,extra", [("exspy", "eels"),
-                                           ("kikuchipy", "ebsd"),
-                                           ("atomap", "atoms")])
-    def test_maps_each_gated_package_to_its_extra(self, pkg, extra):
-        assert install_hint(pkg) == f'pip install "spyde[{extra}]"'
+    @pytest.mark.parametrize("pkg", ["exspy", "kikuchipy", "atomap", "mystery"])
+    def test_names_the_package_itself(self, pkg):
+        assert install_hint(pkg) == f"pip install {pkg}"
 
-    def test_unknown_package_falls_back_to_a_plain_pip_line(self):
-        assert install_hint("mystery") == "pip install mystery"
-
-    def test_every_declared_extra_exists_in_pyproject(self):
-        """The hint has to be runnable — an extra named here but absent from
-        pyproject would tell the user to run a command that fails."""
-        import re
+    @pytest.mark.parametrize("pkg", ["exspy", "kikuchipy", "atomap"])
+    def test_domain_packages_are_core_dependencies(self, pkg):
+        """EELS, EBSD and atom finding ship with SpyDE, so an install from the
+        lock has every gated action."""
         from pathlib import Path
         import spyde
 
         root = Path(spyde.__file__).resolve().parent.parent
         text = (root / "pyproject.toml").read_text(encoding="utf-8")
-        block = text.split("[project.optional-dependencies]", 1)[1]
-        block = block.split("\n[", 1)[0]
-        declared = set(re.findall(r"^(\w[\w-]*)\s*=\s*\[", block, re.M))
-        for extra in pct._EXTRA_FOR_PACKAGE.values():
-            assert extra in declared, f"extra {extra!r} missing from pyproject"
+        dependencies = text.split("dependencies = [", 1)[1].split("\n]", 1)[0]
+        assert f'"{pkg}' in dependencies
 
 
 class TestFilterIntegration:

@@ -9,8 +9,8 @@ factors all come from exspy so SpyDE's numbers match published work. What is
 here is the uniform API, the range pruning, and the bridge to the batched
 engine.
 
-Needs the ``eels`` extra (``pip install "spyde[eels]"``). Importing this
-package is safe without it — the functions raise
+Needs exspy, a SpyDE dependency. Importing this package is still safe in an
+environment that lacks it — the functions raise
 :class:`~spyde.spectroscopy.composition.MissingExtra` with the install line,
 and toolbar actions are hidden by ``requires_package`` so a user never clicks
 into the error.

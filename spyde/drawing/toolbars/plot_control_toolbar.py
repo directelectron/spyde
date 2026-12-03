@@ -35,14 +35,6 @@ def resolve_icon_path(icon_value: str) -> str:
     return str((base / icon_value).resolve())
 
 
-# Optional-extra name for each gated package, so a hidden action can tell the
-# user what to install rather than just not existing (0.3.0 Wave 0, #49).
-_EXTRA_FOR_PACKAGE = {
-    "exspy": "eels",
-    "kikuchipy": "ebsd",
-    "atomap": "atoms",
-}
-
 _PACKAGE_CACHE: dict[str, bool] = {}
 
 
@@ -71,8 +63,7 @@ def package_available(name: str) -> bool:
 
 def install_hint(name: str) -> str:
     """The pip line that would make a gated action appear."""
-    extra = _EXTRA_FOR_PACKAGE.get(name)
-    return f'pip install "spyde[{extra}]"' if extra else f"pip install {name}"
+    return f"pip install {name}"
 
 
 def _has_original_metadata(signal, dotted: str | None) -> bool:

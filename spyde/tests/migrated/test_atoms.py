@@ -242,8 +242,8 @@ class TestAtomapIntegration:
         def boom():
             raise f.MissingExtra(
                 'atom finding needs atomap — install with: '
-                'pip install "spyde[atoms]"')
+                'pip install atomap')
 
         monkeypatch.setattr(f, "_require_atomap", boom)
-        with pytest.raises(f.MissingExtra, match=r"spyde\[atoms\]"):
+        with pytest.raises(f.MissingExtra, match=r"pip install atomap"):
             f.find_atoms(np.zeros((10, 10)))
