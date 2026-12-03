@@ -1,0 +1,122 @@
+/**
+ * EbsdStrainWizard.tsx — the EBSD Strain caret (HR-EBSD against a reference area).
+ *
+ * Opening it (`ebsd_strain_open`) puts a purple rectangle on the navigator: the
+ * reference area, whose summed pattern every point is fitted against. Its
+ * linked "EBSD Strain Reference" window shows the area's mean pattern, and a
+ * purple cross on it and on the live pattern marks the pattern center each is
+ * fitted at; with "Pattern center follows the beam" on, the live cross moves as
+ * the navigator does.
+ *
+ *   Reference area — the rectangle's side in scan points (5 x 5 by default:
+ *                    de-ebsd found ~25 points' electrons keep outliers away).
+ *   Fixed pattern  — divide out the camera's fixed pixel pattern, estimated
+ *                    from frames across the scan.
+ *   Center drift   — each point at its own pattern center; needs the screen's
+ *                    pixel pitch and a calibrated scan step.
+ *   Fit size       — the patterns are binned to at most this many rows.
+ *   Grain tol.     — with an EBSD orientation map, only points this close to
+ *                    the reference's orientation are fitted.
+ *   Run / Commit   — fit the scan (`ebsd_strain_run`), then keep the maps as a
+ *                    new tree (`ebsd_strain_commit`).
+ */
+import React from 'react'
+import { WizardShell, Field, NumInput, Slider, Select, Check, Info, S } from './WizardShell'
+import { useWizardLifecycle, useDebouncedAction, useWizardEvent, CommitButton } from './wizardHooks'
+
+interface Props {
+  caretPos: React.CSSProperties
+  windowId: number
+  sendAction: (action: string, payload?: Record<string, unknown>, windowId?: number) => void
+  onClose: () => void
+}
+
+/** The backend's DEFAULTS (spyde/actions/ebsd_strain_action.py). */
+const DEFAULTS = {
+  reference_size: 5,
+  fixed_pattern: true,
+  center_drift: true,
+  screen_pixel_um: 0,
+  fit_side: 1024,
+  grain_deg: 1.5,
+}
+const FIT_SIDES = [
+  { value: '256', label: '256 px' },
+  { value: '512', label: '512 px' },
+  { value: '1024', label: '1024 px' },
+] as const
+
+export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Props) {
+  const [referenceSize, setReferenceSize] = React.useState(DEFAULTS.reference_size)
+  const [fixedPattern, setFixedPattern] = React.useState(DEFAULTS.fixed_pattern)
+  const [centerDrift, setCenterDrift] = React.useState(DEFAULTS.center_drift)
+  const [screenPixel, setScreenPixel] = React.useState(DEFAULTS.screen_pixel_um)
+  const [fitSide, setFitSide] = React.useState(DEFAULTS.fit_side)
+  const [grainDeg, setGrainDeg] = React.useState(DEFAULTS.grain_deg)
+  const [status, setStatus] = React.useState('Drag the purple rectangle onto a strain-free area, then Run.')
+
+  // Live values for the debounced tune, which may fire after a re-render.
+  const values = React.useRef({ referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg })
+  values.current = { referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg }
+  const params = () => {
+    const v = values.current
+    return {
+      reference_size: v.referenceSize, fixed_pattern: v.fixedPattern,
+      center_drift: v.centerDrift, screen_pixel_um: v.screenPixel,
+      fit_side: v.fitSide, grain_deg: v.grainDeg,
+    }
+  }
+
+  useWizardLifecycle({
+    windowId, sendAction,
+    openAction: 'ebsd_strain_open', openPayload: params, closeAction: 'ebsd_strain_close',
+  })
+  const sendTune = useDebouncedAction(sendAction, 'ebsd_strain_tune', windowId)
+  /** Set a value AND push it: every control on this caret is live. */
+  const live = <T,>(set: (v: T) => void) => (v: T) => { set(v); setTimeout(() => sendTune(params), 0) }
+
+  useWizardEvent('spyde:ebsd_strain_done', windowId, (d) => {
+    setStatus(`${Number(d.fitted)} points fitted — Commit keeps the maps.`)
+  })
+
+  const run = () => {
+    sendAction('ebsd_strain_run', params(), windowId)
+    setStatus('Fitting the scan…')
+  }
+
+  return (
+    <WizardShell testid="ebsd-strain-wizard" title="EBSD Strain" posStyle={caretPos}
+      onClose={onClose} closeTestid="ebsd-strain-close" status={status}
+      statusTestid="ebsd-strain-status">
+      <div style={S.page}>
+        <Field label="Reference area">
+          <Slider testid="ebsd-strain-reference-size" value={referenceSize} min={1} max={16} step={1}
+            onChange={live(setReferenceSize)} fmt={(v: number) => `${v} × ${v}`} />
+        </Field>
+        <Check testid="ebsd-strain-fixed-pattern" checked={fixedPattern}
+          onChange={live(setFixedPattern)} label="Divide out the camera's fixed pattern" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Check testid="ebsd-strain-center-drift" checked={centerDrift}
+            onChange={live(setCenterDrift)} label="Pattern center follows the beam" />
+          <Info testid="ebsd-strain-center-info"
+            text="The purple cross is the pattern center each pattern is fitted at. With this on it moves with the beam as the geometry predicts, the way Autopilot moves it. That needs the screen's pixel pitch and a calibrated scan step." />
+        </div>
+        <Field label="Screen pixel">
+          <NumInput testid="ebsd-strain-screen-pixel" value={screenPixel} step="0.5" min={0}
+            onChange={live(setScreenPixel)} suffix="µm" />
+        </Field>
+        <Field label="Fit size">
+          <Select testid="ebsd-strain-fit-side" value={String(fitSide) as '256' | '512' | '1024'}
+            options={FIT_SIDES} onChange={live((v: string) => setFitSide(Number(v)))} />
+        </Field>
+        <Field label="Grain tolerance">
+          <Slider testid="ebsd-strain-grain" value={grainDeg} min={0.1} max={5} step={0.1}
+            onChange={live(setGrainDeg)} fmt={(v: number) => `${v.toFixed(1)}°`} />
+        </Field>
+        <button data-testid="ebsd-strain-run" style={S.primary} onClick={run}>Run</button>
+        <CommitButton wizardKey="ebsd_strain" windowId={windowId} sendAction={sendAction}
+          onCommit={() => setStatus('Committed — new EBSD Strain tree.')} />
+      </div>
+    </WizardShell>
+  )
+}

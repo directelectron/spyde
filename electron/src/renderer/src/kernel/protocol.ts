@@ -1108,6 +1108,8 @@ export interface WizardEventMessage extends MsgBase {
     // EBSD Indexing: the dictionary-ready ack and the live best-match readout.
     | 'ebsd_dictionary_ready'
     | 'ebsd_match'
+    // EBSD Strain: the scan's fit finished, and how many points it fitted.
+    | 'ebsd_strain_done'
     // The Examples menu's contents, from em-database.
     | 'example_catalogue'
     // Fit wizard: the component palette's sampled shapes (once, on open) and
