@@ -44,7 +44,8 @@ from .centre import decode_batch_centres
 from .decode import decode_batch, split_by_batch
 from .infer import (_big_disk_params, _build_input_stack, _estimate_work_diam, _frame_rows,
                     _mask_radius)
-from .preprocess import scale_to_canonical
+from .centre_refine import run_steps, step_ids
+from .preprocess import scale_to_canonical, spot_radius_px
 
 log = logging.getLogger(__name__)
 
@@ -93,19 +94,33 @@ class Working:
         self.mask_radius = _mask_radius(work_diam)
         self.threshold = float(params.get("threshold", 0.3))
         self.shape = frames.shape[1:]
+        # The preview re-places each detection with the centre steps, which can
+        # move one up to half a spot radius, onto a marked spot as easily as
+        # off it. A mark only counts as learned where the preview agrees.
+        self.frames = frames
+        self.centre_steps = step_ids(bool(params.get("refine_centres", False)),
+                                     bool(params.get("friedel_partner", False)))
+        self.centre_radius = spot_radius_px(frames[0], spot_radius)
         self.x = _build_input_stack(frames, torch.device("cpu"), self.factor, self.bg_sigma,
                                     int(getattr(model, "levels", 2)), auto_scale=True,
                                     mad_floor=getattr(model, "mad_floor", None))
 
     def peaks(self, outputs) -> list[np.ndarray]:
         """(N_i, 3) [y, x, score] per pattern, in ORIGINAL pixels, from a model's
-        outputs on ``x``: ``detect``'s decode and mapping back."""
+        outputs on ``x``: ``detect``'s decode and mapping back, then the
+        preview's centre steps."""
         found = decode_batch_centres(outputs[0], outputs[1], thresh=self.threshold,
                                      min_distance=self.min_distance,
                                      mask_logits=outputs[2] if len(outputs) > 2 else None,
                                      mask_radius=self.mask_radius).cpu().numpy()
-        return [_frame_rows(found[found[:, 0] == b], self.shape, self.factor, with_width=False)
+        rows = [_frame_rows(found[found[:, 0] == b], self.shape, self.factor, with_width=False)
                 for b in range(outputs[0].shape[0])]
+        if self.centre_steps:
+            positions, _ = run_steps(self.frames, [r[:, :2] for r in rows], self.centre_radius,
+                                     self.centre_steps, outputs[0].device)
+            for row, position in zip(rows, positions):
+                row[:, :2] = position
+        return rows
 
 
 # ── marks → training targets ─────────────────────────────────────────────────
