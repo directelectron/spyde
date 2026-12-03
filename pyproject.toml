@@ -8,7 +8,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -50,8 +49,8 @@ dependencies = [
     # upstream rather than a loader here. See spyde/backend/example_catalogue.
     #
     # MARKER, not a plain dependency: em-database 0.1.0 declares
-    # requires-python >=3.12 while SpyDE supports >=3.10, so depending on it
-    # unconditionally makes the whole project unresolvable on 3.10/3.11 — the
+    # requires-python >=3.12 while SpyDE supports >=3.11, so depending on it
+    # unconditionally makes the whole project unresolvable on 3.11 — the
     # backend then fails to start at all, taking the app with it. On those
     # versions the Examples menu falls back to Dummy Data only
     # (example_catalogue.available() is False). Drop the marker once upstream
@@ -77,8 +76,11 @@ dependencies = [
     # A hard dep — without it the documented ship-a-model-without-re-releasing
     # path (spyde/models/registry.py module docstring) silently no-ops.
     "huggingface_hub",
+    # EBSD indexing, refinement, pattern-center calibration and strain against
+    # a reference. Shared with Autopilot, so a fix lands in both.
+    "de-ebsd>=0.8.2",
 ]
-description = "DE Visualization tool based on HyperSpy"
+description ="DE Visualization tool based on HyperSpy"
 dynamic = ["version"]
 license = {text = "GPL-3.0-or-later"}
 keywords = [
@@ -96,7 +98,7 @@ name = "spyde"
 # for which the CUDA torch wheels (cp310–cp313) don't exist → first-launch
 # `uv sync` fails. Cap below 3.14 and ship a `.python-version` (= 3.12) so the
 # managed env resolves an interpreter every dependency has wheels for.
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.14"
 
 [tool.uv]
 # When running via the PyCrucible launcher, install only core dependencies —
