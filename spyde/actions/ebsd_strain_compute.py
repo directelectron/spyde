@@ -7,10 +7,15 @@ strain-free region see the same lattice. Every point is then fitted against it
 over the whole pattern (de-ebsd's ``StrainReference``), each at its own pattern
 center when the center's drift across the scan is on.
 
+Everything reads the scan the way EBSD indexing does: a lazy array chunked over
+the scan with whole patterns (``ebsd_action._lazy_scan``), one ``map_blocks``
+graph whose chunks are fitted as they are read (:func:`strain_graph`), streamed
+chunk by chunk (``ebsd_action._compute_nav_chunks``). No more than a chunk of
+patterns is ever in memory.
+
 The pattern center across the scan is Autopilot's: the center at the field's
 middle, moved as kikuchipy extrapolates it, x along a row and y down the
-columns. Its sign is the one Autopilot and the 11-2026 Si-indent maps used;
-see :func:`center_plane`.
+columns (:func:`center_plane`).
 
 The strain is de-ebsd's: deviatoric, relative to the reference, in the sample
 frame, NaN where the fit was refused or the point is outside the reference's
@@ -19,6 +24,7 @@ grain.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,14 +37,20 @@ STRAIN_COMPONENTS = {
     "xx": (0, 0), "yy": (1, 1), "zz": (2, 2),
     "xy": (0, 1), "xz": (0, 2), "yz": (1, 2),
 }
-#: Frames read and fitted at once. A 2048 x 2048 frame is 16 MB as float, so a
-#: batch is a quarter of a GB on the host before it is binned on the device.
-FIT_FRAMES = 16
 #: Frames the fixed pixel pattern is estimated from, spread over the scan. On
 #: the Si indent, 64 left the far field's strain up to 7.6e-5 from the
 #: 11-2026 maps (made with 128 frames of two quiet rows); 128 spread frames
 #: came within the fit's own 2-4e-5, as close as those two rows did.
 FIXED_PATTERN_FRAMES = 128
+#: Frames of a selection computed at once: a 2048 x 2048 frame is 16 MB as float.
+SELECTION_FRAMES = 16
+#: What one point's fit packs into the graph's output: the strain's nine
+#: numbers, the rotation vector's three and the score.
+PACKED = 13
+#: Chunks are read and decoded in parallel, but their fits share the one
+#: reference on the device, so they take turns: the GPU would serialise them
+#: anyway, and two at once would each hold their batch's memory.
+_FIT_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -58,10 +70,10 @@ class Geometry:
     def detector(self, shape, pattern_center=None):
         from de_ebsd import EBSDDetector
 
+        center = self.pattern_center if pattern_center is None else pattern_center
         return EBSDDetector(
             shape=tuple(int(v) for v in shape),
-            pattern_center=tuple(float(v) for v in (
-                self.pattern_center if pattern_center is None else pattern_center)),
+            pattern_center=tuple(float(v) for v in center),
             sample_tilt=float(self.sample_tilt), tilt=float(self.detector_tilt),
             azimuthal=float(self.azimuthal), twist=float(self.twist))
 
@@ -92,71 +104,106 @@ def center_plane(geometry: Geometry, nav_shape, rows, columns) -> np.ndarray:
                      center[2] - y * np.sin(alpha) / height], axis=1)
 
 
-def read_frames(data, points) -> np.ndarray:
-    """``(N, H, W)`` the frames of *data* ``(ny, nx, H, W)`` (numpy or lazy) at
-    *points* ``(N, 2)`` (row, column), in their order. Neighboring points of a
-    row are read as one slice: a lazy scan stores several frames per chunk, and
-    reading them one at a time decodes each chunk once per frame. Never more
-    than the points asked for: a whole row of a lazy scan is a multi-GB read."""
+def divided(frames, pattern):
+    """*frames* as float, with the camera's fixed pixel pattern divided out."""
+    frames = frames.astype(np.float32)
+    return frames if pattern is None else frames / (1.0 + pattern)
+
+
+def _selection(scan, points):
+    """The lazy ``(N, H, W)`` frames of *scan* at *points* ``(N, 2)``."""
     points = np.asarray(points, int).reshape(-1, 2)
-    frames = [None] * len(points)
-    start = 0
-    while start < len(points):
-        row, first = points[start]
-        end = start + 1
-        while (end < len(points) and points[end, 0] == row
-               and points[end, 1] == first + (end - start)):
-            end += 1
-        run = data[int(row), int(first):int(first) + (end - start)]
-        run = np.asarray(run.compute() if hasattr(run, "compute") else run)
-        frames[start:end] = list(run)
-        start = end
-    return np.stack(frames)
+    return scan.vindex[points[:, 0], points[:, 1]]
 
 
-def fixed_pattern_from_scan(data, nav_shape, *, frames: int = FIXED_PATTERN_FRAMES,
+def fixed_pattern_from_scan(scan, nav_shape, *, frames: int = FIXED_PATTERN_FRAMES,
                             exclude=(), device="cuda") -> np.ndarray:
     """The camera's fixed pixel pattern (de-ebsd's ``fixed_pattern``) from
-    *frames* points spread over the scan, read a few at a time, skipping the
-    points in *exclude* (the reference's: its own frames would be divided by a
-    pattern made from them)."""
+    *frames* points spread over the scan, :data:`SELECTION_FRAMES` read at a
+    time, skipping *exclude* (the reference's points, whose own frames would
+    otherwise be divided by a pattern made from them)."""
     from de_ebsd.index.live.reference import fixed_pattern
 
     ny, nx = nav_shape
     skip = {tuple(int(v) for v in point) for point in np.asarray(exclude, int).reshape(-1, 2)}
     flat = np.linspace(0, ny * nx - 1, min(frames + len(skip), ny * nx)).round().astype(int)
-    points = [divmod(int(i), nx) for i in flat]
-    points = [p for p in points if p not in skip][:frames]
-    pieces = (read_frames(data, points[lo:lo + 8]) for lo in range(0, len(points), 8))
+    points = [p for p in (divmod(int(i), nx) for i in flat) if p not in skip][:frames]
+    selection = _selection(scan, points)
+    pieces = (selection[lo:lo + SELECTION_FRAMES].compute(scheduler="threads")
+              for lo in range(0, len(points), SELECTION_FRAMES))
     return fixed_pattern(pieces, device=device)
 
 
-def divided(frames, pattern) -> np.ndarray:
-    """*frames* with the camera's fixed pixel pattern divided out."""
-    frames = np.asarray(frames, np.float32)
-    return frames if pattern is None else frames / (1.0 + pattern)
+def reference_sum(scan, points, pattern=None) -> np.ndarray:
+    """``(H, W)`` the frames at *points* summed, the fixed pattern divided out
+    of each: a dask reduction, so the area is never held whole."""
+    selection = divided(_selection(scan, points), pattern)
+    return np.asarray(selection.sum(axis=0).compute(scheduler="threads"), np.float32)
 
 
-def build_reference(data, nav_shape, points, geometry: Geometry, *, pattern=None,
-                    rotation=None, symmetry=None, phase=None, most: int = 1024,
-                    device="cuda"):
-    """de-ebsd's ``StrainReference`` from the frames at *points* ``(N, 2)``
-    summed, at the pattern center of the area's middle. *rotation*, *symmetry*
-    and *phase* are the reference's orientation (sample to crystal), its
-    point group's operators and its phase: with them each point is seeded from
-    its own orientation and only the reference's grain is fitted."""
+def build_reference(total, geometry: Geometry, nav_shape, points, *, rotation=None,
+                    symmetry=None, phase=None, most: int = 1024, device="cuda"):
+    """de-ebsd's ``StrainReference`` from the area's summed frames *total*, at
+    the pattern center of the area's middle. *rotation*, *symmetry* and
+    *phase* are the reference's orientation (sample to crystal), its point
+    group's operators and its phase: with them each point is seeded from its
+    own orientation and only the reference's grain is fitted."""
     from de_ebsd.index.live.reference import StrainReference
 
-    points = np.asarray(points, int).reshape(-1, 2)
-    total = None
-    for lo in range(0, len(points), FIT_FRAMES):
-        frames = divided(read_frames(data, points[lo:lo + FIT_FRAMES]), pattern).sum(0)
-        total = frames if total is None else total + frames
-    middle = points.mean(0)
+    middle = np.asarray(points, float).reshape(-1, 2).mean(0)
     center = center_plane(geometry, nav_shape, [middle[0]], [middle[1]])[0]
-    return StrainReference(total, geometry.detector(total.shape, center),
+    return StrainReference(total, geometry.detector(np.shape(total), center),
                            rotation=rotation, symmetry=symmetry, phase=phase,
                            most=most, device=device)
+
+
+def _strain_chunk(block, block_info=None, *, reference, geometry, nav_shape,
+                  pattern, rotations, phases, grain_deg):
+    """One chunk of the scan fitted: ``(by, bx, PACKED)``. The chunk's place
+    in the scan (``block_info``) gives each point its pattern center and its
+    orientation."""
+    by, bx = block.shape[:2]
+    out = np.full((by, bx, PACKED), np.nan, np.float32)
+    if by == 0 or bx == 0:
+        return out
+    (y0, y1), (x0, x1) = block_info[0]["array-location"][:2]
+    rows, columns = (axis.ravel() for axis in np.mgrid[y0:y1, x0:x1])
+    frames = divided(np.asarray(block), pattern).reshape(by * bx, *block.shape[2:])
+    centers = center_plane(geometry, nav_shape, rows, columns) if geometry.drifts else None
+    with _FIT_LOCK:
+        if rotations is None:
+            found = reference.fit(frames, pattern_centers=centers)
+        else:
+            found = reference.fit_grain(frames, phases[rows, columns], rotations[rows, columns],
+                                        pattern_centers=centers, grain_deg=grain_deg)
+        out[..., :9] = found.strain.float().cpu().numpy().reshape(by, bx, 9)
+        out[..., 9:12] = found.rotation_vector.float().cpu().numpy().reshape(by, bx, 3)
+        out[..., 12] = found.score.float().cpu().numpy().reshape(by, bx)
+    return out
+
+
+def strain_graph(scan, reference, geometry: Geometry, nav_shape, *, pattern=None,
+                 rotations=None, phases=None, grain_deg=None):
+    """The lazy fit of every point of *scan* (``(ny, nx, H, W)``, chunked over
+    the scan with whole patterns) against *reference*: ``(ny, nx, PACKED)``,
+    one ``map_blocks`` chunk per scan chunk. With *rotations* ``(ny, nx, 3, 3)``
+    and *phases* ``(ny, nx)`` each point is seeded from its orientation and
+    only the reference's grain (*grain_deg*, de-ebsd's ``GRAIN_DEG`` by default)
+    is fitted."""
+    import uuid
+
+    from de_ebsd.index.live.reference import GRAIN_DEG
+
+    # Named, so dask does not hash the arguments to name the graph: hashing
+    # pickles them, and pickling the reference's CUDA texture object kills the
+    # process (an access violation, not an exception).
+    return scan.map_blocks(
+        _strain_chunk, name=f"ebsd-strain-{uuid.uuid4().hex}",
+        dtype=np.float32, drop_axis=[2, 3], new_axis=[2],
+        chunks=scan.chunks[:2] + ((PACKED,),),
+        reference=reference, geometry=geometry, nav_shape=tuple(nav_shape),
+        pattern=pattern, rotations=rotations, phases=phases,
+        grain_deg=GRAIN_DEG if grain_deg is None else float(grain_deg))
 
 
 @dataclass
@@ -170,10 +217,20 @@ class StrainMaps:
 
     @classmethod
     def empty(cls, nav_shape):
-        ny, nx = nav_shape
-        return cls(np.full((ny, nx, 3, 3), np.nan, np.float32),
-                   np.full((ny, nx, 3), np.nan, np.float32),
-                   np.full((ny, nx), np.nan, np.float32))
+        return cls.from_packed(np.full(tuple(nav_shape) + (PACKED,), np.nan, np.float32))
+
+    @classmethod
+    def from_packed(cls, packed):
+        packed = np.asarray(packed, np.float32)
+        return cls(packed[..., :9].reshape(packed.shape[:2] + (3, 3)).copy(),
+                   packed[..., 9:12].copy(), packed[..., 12].copy())
+
+    def place(self, packed_chunk, nav_slice) -> None:
+        """Write one fitted chunk into the maps."""
+        chunk = StrainMaps.from_packed(packed_chunk)
+        self.strain[nav_slice] = chunk.strain
+        self.rotation_vector[nav_slice] = chunk.rotation_vector
+        self.score[nav_slice] = chunk.score
 
     def maps(self) -> dict:
         """Each component's map, the effective (von Mises) strain
@@ -183,42 +240,3 @@ class StrainMaps:
         maps["rotation"] = np.degrees(np.linalg.norm(self.rotation_vector, axis=-1))
         maps["score"] = self.score
         return maps
-
-
-def fit_scan(data, nav_shape, reference, geometry: Geometry, *, points=None,
-             pattern=None, rotations=None, phases=None, grain_deg=None,
-             out: StrainMaps | None = None, progress=None, stopped=None) -> StrainMaps:
-    """Fit the scan's points (every one, or *points* ``(N, 2)``) against
-    *reference*, :data:`FIT_FRAMES` at a time, into *out*. With *rotations*
-    ``(ny, nx, 3, 3)`` and *phases* ``(ny, nx)`` each point is seeded from its
-    orientation and only the reference's grain (*grain_deg*, de-ebsd's
-    ``GRAIN_DEG`` by default) is fitted. *progress* ``(done, total)`` is called
-    after each batch and *stopped* ``()`` checked before it; the maps fill in
-    as it goes, so a caller can show them."""
-    from de_ebsd.index.live.reference import GRAIN_DEG
-
-    ny, nx = nav_shape
-    out = StrainMaps.empty(nav_shape) if out is None else out
-    if points is None:
-        points = np.stack(np.divmod(np.arange(ny * nx), nx), axis=1)
-    points = np.asarray(points, int).reshape(-1, 2)
-    for lo in range(0, len(points), FIT_FRAMES):
-        if stopped is not None and stopped():
-            break
-        batch = points[lo:lo + FIT_FRAMES]
-        rows, columns = batch[:, 0], batch[:, 1]
-        frames = divided(read_frames(data, batch), pattern)
-        centers = center_plane(geometry, nav_shape, rows, columns) if geometry.drifts else None
-        if rotations is None:
-            found = reference.fit(frames, pattern_centers=centers)
-        else:
-            found = reference.fit_grain(
-                frames, np.asarray(phases)[rows, columns], np.asarray(rotations)[rows, columns],
-                pattern_centers=centers,
-                grain_deg=GRAIN_DEG if grain_deg is None else float(grain_deg))
-        out.strain[rows, columns] = found.strain.float().cpu().numpy()
-        out.rotation_vector[rows, columns] = found.rotation_vector.float().cpu().numpy()
-        out.score[rows, columns] = found.score.float().cpu().numpy()
-        if progress is not None:
-            progress(min(lo + FIT_FRAMES, len(points)), len(points))
-    return out

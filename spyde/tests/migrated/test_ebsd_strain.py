@@ -16,7 +16,7 @@ import pytest
 
 from spyde.actions import ebsd_strain_action as action
 from spyde.actions import ebsd_strain_compute as compute
-from spyde.actions.ebsd_strain_compute import Geometry, StrainMaps, center_plane, read_frames
+from spyde.actions.ebsd_strain_compute import Geometry, StrainMaps, center_plane, strain_graph
 from spyde.data import ebsd_patterns
 from spyde.tests.migrated.conftest import _settle, close_session, make_session
 
@@ -56,25 +56,72 @@ class TestPatternCenterAcrossTheScan:
         assert down[1] < 0 and down[2] < 0, "pcy and pcz fall down the scan, as Autopilot's"
 
 
-class TestReadingFrames:
-    def test_points_come_back_in_their_order_read_a_run_at_a_time(self):
-        data = np.arange(4 * 5 * 2 * 3).reshape(4, 5, 2, 3)
-        points = [(1, 2), (1, 3), (1, 4), (0, 0), (3, 1), (3, 2)]
-        lazy = da.from_array(data, chunks=(2, 2, 2, 3))
-        np.testing.assert_array_equal(read_frames(lazy, points),
-                                      np.stack([data[r, c] for r, c in points]))
+class _RecordingReference:
+    """Stands in for de-ebsd's StrainReference: each pattern's "strain" is its
+    first pixel, so where a fit lands in the map says which frame it was."""
 
-    def test_a_row_of_neighbors_is_one_read(self, monkeypatch):
-        reads = []
-        data = np.zeros((3, 8, 2, 2))
+    def __init__(self):
+        self.centers = []
 
-        class Counting:
-            def __getitem__(self, key):
-                reads.append(key)
-                return data[key]
+    def fit(self, frames, *, pattern_centers=None):
+        import torch
 
-        read_frames(Counting(), [(1, c) for c in range(2, 7)] + [(2, 0)])
-        assert len(reads) == 2
+        frames = np.asarray(frames)
+        n = len(frames)
+        self.centers.append(None if pattern_centers is None else np.asarray(pattern_centers))
+        strain = np.zeros((n, 3, 3), np.float32)
+        strain[:, 0, 0] = frames[:, 0, 0]
+        return type("Found", (), {"strain": torch.as_tensor(strain),
+                                  "rotation_vector": torch.zeros(n, 3),
+                                  "score": torch.ones(n)})()
+
+
+class TestTheGraph:
+    def test_every_point_is_fitted_from_its_own_frame_chunk_by_chunk(self):
+        ny, nx = 5, 6
+        data = np.zeros((ny, nx, 4, 4), np.float32)
+        data[..., 0, 0] = np.arange(ny * nx).reshape(ny, nx)
+        scan = da.from_array(data, chunks=(2, 4, 4, 4))
+        reference = _RecordingReference()
+        packed = strain_graph(scan, reference, Geometry((0.5, 0.5, 0.6)), (ny, nx)).compute(
+            scheduler="synchronous")
+        maps = StrainMaps.from_packed(packed)
+        np.testing.assert_array_equal(maps.strain[..., 0, 0], data[..., 0, 0])
+        assert len(reference.centers) == 3 * 2, "one fit per chunk"
+
+    def test_each_point_is_fitted_at_its_own_pattern_center(self):
+        ny, nx = 4, 4
+        geometry = Geometry((0.5, 0.5, 0.6), screen_um=(1000.0, 1000.0), step_um=10.0)
+        scan = da.zeros((ny, nx, 4, 4), chunks=(2, 2, 4, 4), dtype=np.float32)
+        reference = _RecordingReference()
+        strain_graph(scan, reference, geometry, (ny, nx)).compute(scheduler="synchronous")
+        got = np.concatenate(reference.centers)
+        rows, columns = np.mgrid[0:ny, 0:nx]
+        want = center_plane(geometry, (ny, nx), rows.ravel(), columns.ravel())
+        # Chunks may land in any order: compare as sets of rows.
+        assert sorted(map(tuple, np.round(got, 9))) == sorted(map(tuple, np.round(want, 9)))
+
+
+class _Unpicklable(_RecordingReference):
+    """The real reference holds a CUDA texture object; pickling that killed
+    the backend with an access violation. This one counts the attempts (dask
+    swallows a pickling error and hashes some other way, so raising would not
+    show)."""
+
+    attempts = 0
+
+    def __reduce__(self):
+        type(self).attempts += 1
+        raise TypeError("a strain reference is not picklable")
+
+
+class TestTheGraphDoesNotPickleTheReference:
+    def test_building_and_computing_the_graph_never_pickles_it(self):
+        _Unpicklable.attempts = 0
+        scan = da.zeros((4, 4, 4, 4), chunks=(2, 2, 4, 4), dtype=np.float32)
+        graph = strain_graph(scan, _Unpicklable(), Geometry((0.5, 0.5, 0.6)), (4, 4))
+        assert graph.compute(scheduler="threads").shape == (4, 4, 13)
+        assert _Unpicklable.attempts == 0
 
 
 class TestTheMaps:
@@ -162,37 +209,31 @@ class TestTheCaret:
         assert errors and "CUDA" in errors[0]
 
     def test_run_fills_a_window_and_commit_keeps_every_component(self, ebsd_session, monkeypatch):
-        """The fit replaced by a known field: the εxx window fills and unlocks,
-        and Commit makes a tree with each component as a view."""
+        """Through the lazy pipeline with the reference faked (its strain is
+        each pattern's first pixel): the εxx window fills and unlocks, and
+        Commit makes a tree with each component as a view."""
         plot = _pattern_plot(ebsd_session)
         action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         wizard = plot.signal_tree._ebsd_strain
         seen = {}
 
-        def build_reference(data, nav_shape, points, geometry, **kw):
+        def build_reference(total, geometry, nav_shape, points, **kw):
             seen["points"] = np.asarray(points)
-            return "reference"
-
-        def fit_scan(data, nav_shape, reference, geometry, *, out, progress, **kw):
-            out.strain[:] = 0.0
-            out.strain[..., 0, 0] = 2e-3
-            out.rotation_vector[:] = 0.0
-            out.score[:] = 0.95
-            progress(64, 64)
-            return out
+            seen["total"] = total
+            return _RecordingReference()
 
         monkeypatch.setattr(compute, "build_reference", build_reference)
-        monkeypatch.setattr(compute, "fit_scan", fit_scan)
         trees_before = len(ebsd_session.signal_trees)
         action.ebsd_strain_run(ebsd_session, plot, {})
         assert _wait(lambda: wizard.maps is not None and np.isfinite(wizard.maps.score).all())
-        assert len(seen["points"]) == 25
+        assert len(seen["points"]) == 25 and seen["total"].shape == (40, 40)
         result = wizard.result_tree
         assert _wait(lambda: not getattr(result, "_locked", None))
         committed = wizard.commit()
         assert committed is not None
         assert len(ebsd_session.signal_trees) == trees_before + 2
-        np.testing.assert_allclose(np.asarray(committed.root.data), 0.2)
+        first_pixels = np.asarray(plot.signal_tree.root.data, np.float32)[..., 0, 0]
+        np.testing.assert_allclose(np.asarray(committed.root.data), first_pixels * 100.0)
 
     def test_close_takes_the_reference_and_crosses_away(self, ebsd_session):
         plot = _pattern_plot(ebsd_session)
@@ -206,3 +247,19 @@ class TestTheCaret:
         assert selectors_closed == selectors_open - 1
         action.ebsd_strain_open(ebsd_session, plot, {})
         assert tree._ebsd_strain is not wizard
+
+    def test_the_caret_is_told_the_recorded_geometry_and_edits_it(self, ebsd_session, monkeypatch):
+        """Open sends the geometry the scan records; an edit writes the
+        metadata EBSD indexing reads too, and the cross follows it."""
+        sent = []
+        monkeypatch.setattr(action, "emit", sent.append)
+        plot = _pattern_plot(ebsd_session)
+        action.ebsd_strain_open(ebsd_session, plot, {})
+        setup = next(m for m in sent if m.get("type") == "ebsd_strain_setup")
+        assert (setup["pc_x"], setup["pc_y"], setup["pc_z"]) == (0.5, 0.25, 0.6)
+        assert setup["window_id"] == plot.window_id
+        action.ebsd_strain_tune(ebsd_session, plot, {"pc_y": 0.4})
+        signal = plot.signal_tree.root
+        assert signal.metadata.get_item("Acquisition_instrument.SEM.Detector.EBSD.pc_y") == 0.4
+        horizontal, _ = plot.signal_tree._ebsd_strain.cross((0, 0))
+        assert horizontal[:, 1].tolist() == [0.4 * 40 - 0.5] * 2
