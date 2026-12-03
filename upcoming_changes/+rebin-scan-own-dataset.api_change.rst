@@ -1,0 +1,1 @@
+Rebinning the scan now opens the result as its own dataset, as Crop does, with the source's navigator binned in the same blocks as its navigator and its frames summed from the source's, so nothing is recomputed and its crosshair reads its own positions; binning only the detector still adds a node to the same tree.

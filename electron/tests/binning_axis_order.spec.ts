@@ -3,9 +3,8 @@
  *
  *  1  the Rebin caret lists its factors scan x, scan y, diffraction x,
  *     diffraction y — the order the dataset's axes are written in;
- *  2  after binning the scan along x only, the crosshair still picks the
- *     pattern under it. The navigator keeps showing the unbinned scan, so a
- *     crosshair at scan (18, 6) must show binned position (9, 6), which holds
+ *  2  binning the scan along x only opens the result as its own dataset, and
+ *     its crosshair picks the pattern under it: binned position (9, 6) holds
  *     scan columns 18 and 19.
  *
  * `load_test_data_lazy_chunked` puts one bright pixel per scan position at
@@ -90,13 +89,13 @@ test('2: after binning the scan, the crosshair shows the pattern under it', asyn
   await flyout.getByTestId('param-scale_y').fill('1')
   await shot('02-rebin-filled.png')
   await page.getByTestId('action-run').click()
-  await expect(page.getByTestId('tree-node-Binned')).toBeVisible({ timeout: 30_000 })
+  await waitForSubwindowCount(page, 4, 30_000)
   await page.waitForTimeout(1000)
 
-  // Move away and back so the read is of the binned node.
+  // The crosshair moves on the newest dataset, the binned one, in its cells.
   await moveCrosshair(4, 4)
-  const argmax = await moveCrosshair(18, 6)
-  await shot('03-crosshair-18-6-after-scan-bin.png')
+  const argmax = await moveCrosshair(9, 6)
+  await shot('03-crosshair-9-6-after-scan-bin.png')
 
   // Binned (9, 6) sums scan columns 18 and 19, so the first lit detector
   // pixel is still row 6, column 18.
