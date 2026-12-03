@@ -1110,6 +1110,8 @@ export interface WizardEventMessage extends MsgBase {
     | 'ebsd_match'
     // EBSD Strain: the scan's fit finished, and how many points it fitted.
     | 'ebsd_strain_done'
+    // EBSD Strain: the geometry the scan records, filled into the caret.
+    | 'ebsd_strain_setup'
     // The Examples menu's contents, from em-database.
     | 'example_catalogue'
     // Fit wizard: the component palette's sampled shapes (once, on open) and

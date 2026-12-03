@@ -26,7 +26,7 @@ import logging
 import numpy as np
 
 from de_shell.actions.wizard import WizardController
-from de_shell.ipc import emit, emit_error, emit_progress, emit_status
+from de_shell.ipc import emit, emit_error, emit_status
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,10 @@ REFERENCE_COLOR = "#c678dd"
 #: Half the cross's arm, as a share of the pattern's width.
 CROSS_ARM = 0.04
 STRAIN_UNITS = "%"
+#: The geometry the caret shows and edits, written to the scan's metadata (the
+#: same fields EBSD indexing and the phase viewer read): what the data records
+#: is filled in on open, so these have no defaults of their own.
+GEOMETRY_FIELDS = ("pc_x", "pc_y", "pc_z", "sample_tilt")
 
 
 class EbsdStrainWizard(WizardController):
@@ -106,6 +110,24 @@ class EbsdStrainWizard(WizardController):
             azimuthal=setup["azimuthal"], twist=setup["twist"],
             screen_um=(columns * pixel, rows * pixel) if drifts else None,
             step_um=step if drifts else None)
+
+    def emit_setup(self) -> None:
+        """Tell the caret the geometry the scan records, and its scan step."""
+        from de_ebsd.pipeline.ebsd.microscope import read_setup
+
+        values = read_setup(self.signal).values
+        emit({"type": "ebsd_strain_setup", "window_id": self.src_plot.window_id,
+              **{key: float(values[key]) for key in GEOMETRY_FIELDS},
+              "step_um": _step_um(self.signal)})
+
+    def set_geometry(self, payload: dict) -> None:
+        """Write the caret's geometry edits to the scan's metadata."""
+        from de_ebsd.pipeline.ebsd.microscope import microscope_of, write_field
+
+        microscope = microscope_of(self.signal)
+        for key in GEOMETRY_FIELDS:
+            if key in payload:
+                write_field(self.signal, microscope, key, float(payload[key]))
 
     def reference_points(self) -> np.ndarray:
         """``(N, 2)`` (row, column) of the scan points the reference rectangle
@@ -243,34 +265,35 @@ class EbsdStrainWizard(WizardController):
         result_tree = self._open_result_window()
 
         def work():
-            from spyde.actions.ebsd_strain_compute import (
-                StrainMaps, build_reference, fit_scan, fixed_pattern_from_scan,
-            )
+            from spyde.actions import ebsd_strain_compute as compute
+            from spyde.actions.ebsd_action import _compute_nav_chunks, _lazy_scan
             from spyde.actions.lifecycle import unlock_tree
 
-            data = self.signal.data
+            # The scan as EBSD indexing reads it: lazy, chunked over the scan,
+            # whole patterns; a chunk of patterns in memory at a time.
+            scan = _lazy_scan(self.signal)
             try:
                 pattern = None
                 if params["fixed_pattern"]:
                     emit_status("EBSD strain: the camera's fixed pattern…")
-                    pattern = fixed_pattern_from_scan(data, self.nav_shape, exclude=points)
+                    pattern = compute.fixed_pattern_from_scan(scan, self.nav_shape, exclude=points)
                 emit_status(f"EBSD strain: the reference from {len(points)} points…")
-                reference = build_reference(
-                    data, self.nav_shape, points, geometry, pattern=pattern,
-                    rotation=reference_rotation, symmetry=symmetry,
+                reference = compute.build_reference(
+                    compute.reference_sum(scan, points, pattern), geometry, self.nav_shape,
+                    points, rotation=reference_rotation, symmetry=symmetry,
                     phase=0 if rotations is not None else None,
                     most=int(params["fit_side"]))
-                maps = StrainMaps.empty(self.nav_shape)
+                maps = compute.StrainMaps.empty(self.nav_shape)
                 self.maps = maps
 
-                def progress(done, total):
-                    emit_progress(done, total, "EBSD strain")
+                def landed(chunk, nav_slice):
+                    maps.place(chunk, nav_slice)
                     self._paint(result_tree, maps)
 
-                fit_scan(data, self.nav_shape, reference, geometry, pattern=pattern,
-                         rotations=rotations, phases=phases,
-                         grain_deg=params["grain_deg"], out=maps,
-                         progress=progress, stopped=lambda: stopped[0])
+                graph = compute.strain_graph(
+                    scan, reference, geometry, self.nav_shape, pattern=pattern,
+                    rotations=rotations, phases=phases, grain_deg=params["grain_deg"])
+                _compute_nav_chunks(graph, stopped, on_chunk=landed, label="fitting strain")
                 return maps
             finally:
                 unlock_tree(result_tree)
@@ -430,6 +453,7 @@ def ebsd_strain_open(session, plot, payload) -> None:
     wizard.guard()
     tree._ebsd_strain = wizard
     wizard.attach()
+    wizard.emit_setup()
     emit_status("EBSD strain: drag the purple rectangle onto a strain-free area, then Run")
 
 
@@ -442,6 +466,7 @@ def ebsd_strain_tune(session, plot, payload) -> None:
             wizard.params[key] = type(DEFAULTS[key])(payload[key])
     if "reference_size" in payload:
         wizard.set_reference_size(int(payload["reference_size"]))
+    wizard.set_geometry(payload)
     wizard.refresh_centers()
 
 

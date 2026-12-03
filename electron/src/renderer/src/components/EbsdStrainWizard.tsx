@@ -53,17 +53,20 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   const [screenPixel, setScreenPixel] = React.useState(DEFAULTS.screen_pixel_um)
   const [fitSide, setFitSide] = React.useState(DEFAULTS.fit_side)
   const [grainDeg, setGrainDeg] = React.useState(DEFAULTS.grain_deg)
+  // The geometry the scan records, filled in by the backend on open; editing it
+  // writes the metadata and moves the cross.
+  const [geometry, setGeometry] = React.useState<Record<string, number>>({})
   const [status, setStatus] = React.useState('Drag the purple rectangle onto a strain-free area, then Run.')
 
   // Live values for the debounced tune, which may fire after a re-render.
-  const values = React.useRef({ referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg })
-  values.current = { referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg }
+  const values = React.useRef({ referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg, geometry })
+  values.current = { referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg, geometry }
   const params = () => {
     const v = values.current
     return {
       reference_size: v.referenceSize, fixed_pattern: v.fixedPattern,
       center_drift: v.centerDrift, screen_pixel_um: v.screenPixel,
-      fit_side: v.fitSide, grain_deg: v.grainDeg,
+      fit_side: v.fitSide, grain_deg: v.grainDeg, ...v.geometry,
     }
   }
 
@@ -74,6 +77,14 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   const sendTune = useDebouncedAction(sendAction, 'ebsd_strain_tune', windowId)
   /** Set a value AND push it: every control on this caret is live. */
   const live = <T,>(set: (v: T) => void) => (v: T) => { set(v); setTimeout(() => sendTune(params), 0) }
+
+  useWizardEvent('spyde:ebsd_strain_setup', windowId, (d) => {
+    setGeometry({
+      pc_x: Number(d.pc_x), pc_y: Number(d.pc_y), pc_z: Number(d.pc_z),
+      sample_tilt: Number(d.sample_tilt),
+    })
+  })
+  const setField = (key: string) => live((v: number) => setGeometry((g) => ({ ...g, [key]: v })))
 
   useWizardEvent('spyde:ebsd_strain_done', windowId, (d) => {
     setStatus(`${Number(d.fitted)} points fitted — Commit keeps the maps.`)
@@ -92,6 +103,18 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
         <Field label="Reference area">
           <Slider testid="ebsd-strain-reference-size" value={referenceSize} min={1} max={16} step={1}
             onChange={live(setReferenceSize)} fmt={(v: number) => `${v} × ${v}`} />
+        </Field>
+        <Field label="Pattern center">
+          <div style={{ display: 'flex', gap: 4 }}>
+            {(['pc_x', 'pc_y', 'pc_z'] as const).map((key) => (
+              <NumInput key={key} testid={`ebsd-strain-${key.replace('_', '-')}`} width={72}
+                value={geometry[key] ?? null} step="0.001" onChange={setField(key)} />
+            ))}
+          </div>
+        </Field>
+        <Field label="Sample tilt">
+          <NumInput testid="ebsd-strain-sample-tilt" value={geometry.sample_tilt ?? null} step="0.5"
+            onChange={setField('sample_tilt')} suffix="°" />
         </Field>
         <Check testid="ebsd-strain-fixed-pattern" checked={fixedPattern}
           onChange={live(setFixedPattern)} label="Divide out the camera's fixed pattern" />
