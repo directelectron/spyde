@@ -140,6 +140,8 @@ class EbsdStrainWizard(WizardController):
             self.set_reference_size(int(self.params["reference_size"]))
             _rename_window(self.reference_plot, "EBSD Strain Reference")
         self._attach_centers()
+        # The patterns already painted before the crosses existed.
+        self.refresh_centers()
 
     def set_reference_size(self, size: int) -> None:
         """Make the reference rectangle *size* x *size* points, keeping its
