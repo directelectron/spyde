@@ -1,0 +1,1 @@
+Binning the detector of a large frame no longer turns the pattern dark or black: the window now leaves tile mode when it switches to the binned node, so its pixels are encoded over the binned frames' own range rather than the original's.

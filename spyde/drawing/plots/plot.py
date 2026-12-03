@@ -565,6 +565,24 @@ class Plot:
             self._gpu_tile_backend = None
             return False
 
+    def _leave_tile_mode(self) -> None:
+        """Drop tile mode, so the next frame starts it afresh or draws plain.
+
+        Tile mode encodes pixels to 8 bits over a band it fixes from its first
+        frame and then holds, so a contrast change only re-windows. Another
+        node's frames can sit wholly outside that band: a detector binned 4 x 4
+        is 16 times the root's counts, so every pixel clipped to the top code
+        and the binned node's display window drew them black. Every frame on a
+        tiled plot keeps that band, a small one too, so the window has to leave
+        tile mode when it changes node."""
+        p2 = getattr(self, "_plot2d", None)
+        if p2 is not None and getattr(p2, "_tile_on", False):
+            try:
+                p2._disable_tile()
+            except Exception as e:
+                logger.debug("leaving tile mode failed: %s", e)
+        self._gpu_tile_backend = None
+
     # ── Public display interface ───────────────────────────────────────────────
 
     def update(self) -> None:
@@ -1684,6 +1702,7 @@ class Plot:
     def set_plot_state(self, signal) -> None:
         old_state = self.plot_state
         self.needs_auto_level = True
+        self._leave_tile_mode()
         # The displayed node is changing. The old node's frames go (a frame is
         # ~0 ms to rebuild from a resident block), but the readers and decoded
         # blocks of the NEW node's ancestor chain stay: a mapped or rebinned node
