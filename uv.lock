@@ -529,7 +529,7 @@ array = [
 
 [[package]]
 name = "de-ebsd"
-version = "0.8.1"
+version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyplotlib" },
@@ -541,9 +541,9 @@ dependencies = [
     { name = "torch", version = "2.6.0+cu124", source = { registry = "https://download.pytorch.org/whl/cu124" }, marker = "sys_platform == 'win32'" },
     { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/9a/b60d580a8597abf9d40aa1f3a53389a75e3590da154574c954d7b2c72579/de_ebsd-0.8.1.tar.gz", hash = "sha256:75ec9881177a158f636844ca2df543d4474d8c1de3396bfb9117d50046e5011a", size = 395934, upload-time = "2026-11-22T17:23:36.409Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/71/2509ccd1c78d83f5ba776a95d7b68fb128a7d086ebb00ba3504b447896e4/de_ebsd-0.8.2.tar.gz", hash = "sha256:51cb106a8f8ca3f4058e37cd8cf62b9e685718cebb9faeac8f81ceacf084bf86", size = 420787, upload-time = "2026-12-03T03:59:08.017Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/9e/44daa04d627993688f7ac971896af45d4c85db3e723654922e814751a713/de_ebsd-0.8.1-py3-none-any.whl", hash = "sha256:7c72f13108475b917f67df12d2bb8a506076dc2a62c1992a2bfb0256b5d94df6", size = 389377, upload-time = "2026-11-22T17:23:34.777Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/7d/1750305ae827e2b2f24f7a2679022c9399d1229310f28967fc2436c674a8/de_ebsd-0.8.2-py3-none-any.whl", hash = "sha256:7b2388d93fcac40cbf8e7d593383a8b7e0152a9b616ee22041234879ff2ddda1", size = 415622, upload-time = "2026-12-03T03:59:06.618Z" },
 ]
 
 [[package]]
@@ -2933,7 +2933,7 @@ requires-dist = [
     { name = "atomap", marker = "extra == 'atoms'", specifier = ">=0.4.1" },
     { name = "bokeh" },
     { name = "dask" },
-    { name = "de-ebsd", specifier = ">=0.8.1" },
+    { name = "de-ebsd", specifier = ">=0.8.2" },
     { name = "de-shell", specifier = ">=0.5.1,<0.6" },
     { name = "distributed" },
     { name = "em-database", marker = "python_full_version >= '3.12'", specifier = ">=0.2.0" },
