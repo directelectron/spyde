@@ -20,13 +20,13 @@ from orix.crystal_map import Phase
 
 from spyde.actions import composition as comp
 from spyde.actions import phase_viewer as pv
-from spyde.ebsd import microscope
-from spyde.ebsd.bands import (
+from de_ebsd.pipeline.ebsd import microscope
+from de_ebsd.pipeline.ebsd.bands import (
     band_intensity, band_sphere, cubic_reflectors, euler_to_matrix,
     matrix_to_euler, simulate_patterns, sphere_directions, wavelength,
 )
-from spyde.ebsd.spots import reflections_from_phase, spot_pixels
-from spyde.ebsd.unit_cell import unit_cell
+from de_ebsd.pipeline.ebsd.spots import reflections_from_phase, spot_pixels
+from de_ebsd.pipeline.ebsd.unit_cell import unit_cell
 
 CIF = os.path.join(os.path.dirname(__file__), "..", "Silver__0011135.cif")
 AG = {"id": "ag", "elements": ["Ag"], "cif_path": CIF, "label": "Ag"}
@@ -77,7 +77,7 @@ def _setup(kind="SEM", **values):
 
 class TestOneBandProfile:
     def test_simulate_patterns_is_band_intensity_on_the_detector(self):
-        from spyde.ebsd.bands import detector_directions
+        from de_ebsd.pipeline.ebsd.bands import detector_directions
         reflectors = cubic_reflectors()
         euler = np.array([[0.3, 0.7, 1.1]])
         old_style = simulate_patterns(euler, reflectors, (30, 40), (0.5, 0.5, 0.55))
@@ -284,7 +284,7 @@ class TestSolvePatternCentre:
     simulation, so here it is replaced by a known answer."""
 
     def _solving(self, monkeypatch, fit):
-        from spyde.ebsd import calibrate
+        from de_ebsd.pipeline.ebsd import calibrate
 
         monkeypatch.setattr(pv, "full_simulation_available", lambda: True)
         viewer = _open(monkeypatch, _sem_tree())
@@ -327,7 +327,7 @@ class TestSolvePatternCentre:
 
 class TestCalibrationInputs:
     def test_positions_spread_over_the_scan_centre_first(self):
-        from spyde.ebsd.calibrate import calibration_positions
+        from de_ebsd.pipeline.ebsd.calibrate import calibration_positions
 
         positions = calibration_positions((40, 30))
         assert len(positions) == 25 and positions[0] == (20, 14)   # the grid point nearest (20, 15)
@@ -336,14 +336,14 @@ class TestCalibrationInputs:
         assert len(calibration_positions((100,))) == 25   # a line scan reads as many as a map
 
     def test_large_patterns_are_binned_to_the_same_screen(self):
-        from spyde.ebsd.calibrate import MAX_SIDE, read_patterns
+        from de_ebsd.pipeline.ebsd.calibrate import MAX_SIDE, read_patterns
 
         signal = hs.signals.Signal2D(np.ones((2, 480, 640), np.float32))
         patterns = read_patterns(signal, [(0,), (1,)])
         assert patterns.shape == (2, 120, 160) and max(patterns.shape[1:]) <= MAX_SIDE
 
     def test_the_static_background_is_what_the_patterns_share(self):
-        from spyde.ebsd.calibrate import MIN_PATTERNS_FOR_STATIC, static_background
+        from de_ebsd.pipeline.ebsd.calibrate import MIN_PATTERNS_FOR_STATIC, static_background
 
         profile = np.linspace(1, 2, 16, dtype=np.float32)[None, :] * np.ones((16, 1), np.float32)
         bands = np.random.default_rng(0).normal(0, 0.1, (64, 16, 16)).astype(np.float32)
@@ -362,14 +362,14 @@ class TestPatternCentreSearch:
         return score
 
     def test_a_centre_far_from_the_start_is_found_to_a_quarter_step(self):
-        from spyde.ebsd.calibrate import SEARCH_REFINE_STEPS, grid_search
+        from de_ebsd.pipeline.ebsd.calibrate import SEARCH_REFINE_STEPS, grid_search
 
         for centre in ((0.42, 0.213, 0.499), (0.5, 0.3, 0.6), (0.47, 0.71, 0.83)):
             best = grid_search(self._peak(np.array(centre)), start_x=0.5)[0]
             assert np.abs(np.subtract(best, centre)).max() <= SEARCH_REFINE_STEPS[-1], centre
 
     def test_each_centre_is_scored_once(self):
-        from spyde.ebsd.calibrate import grid_search
+        from de_ebsd.pipeline.ebsd.calibrate import grid_search
 
         seen = []
         score = self._peak(np.array((0.5, 0.3, 0.6)))
@@ -377,12 +377,12 @@ class TestPatternCentreSearch:
         assert len(seen) == len(set(seen))
 
     def test_the_best_fit_of_the_candidates_is_kept(self, monkeypatch):
-        from spyde.ebsd import calibrate
+        from de_ebsd.pipeline.ebsd import calibrate
 
         fits = {}
 
         def solve(patterns, master, setup, point_group, *, device=None, positions=(),
-                  orientations=None):
+                  orientations=None, **options):
             pc = (setup["pc_x"], setup["pc_y"], setup["pc_z"])
             fits[pc] = fit = 0.4 if pc[1] < 0.35 else 0.1
             return calibrate.Calibration(pc=pc, rotations=np.eye(3)[None], fit=fit,
@@ -390,7 +390,7 @@ class TestPatternCentreSearch:
 
         monkeypatch.setattr(calibrate, "solve_pattern_centre", solve)
         monkeypatch.setattr(calibrate, "grid_search",
-                            lambda score, start_x: [(0.5, 0.5, 0.55), (0.5, 0.3, 0.6)])
+                            lambda score, start_x, **ranges: [(0.5, 0.5, 0.55), (0.5, 0.3, 0.6)])
         monkeypatch.setattr(calibrate, "_lead_scorer", lambda *args: lambda pc: 0.0)
         monkeypatch.setattr(calibrate, "seed_orientations", lambda point_group: None)
         monkeypatch.setitem(sys.modules, "de_ebsd", types.ModuleType("de_ebsd"))

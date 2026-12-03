@@ -380,15 +380,12 @@ def atom_lattice(grid=(8, 10), spacing: float = 16.0, *, sigma: float = 2.6,
 # EBSD
 # ---------------------------------------------------------------------------
 
-# The projection, the band set and the pattern renderer live in
-# `spyde.ebsd.bands` — the ONE place that geometry is written down. The
+# The projection, the band set and the pattern renderer live in de-ebsd's
+# `de_ebsd.pipeline.ebsd.bands` — the ONE place that geometry is written down. The
 # generator, the dictionary simulator and the live band overlay all import it
-# from there, so an indexing test cannot pass by having two sides make the same
-# mistake in the same place, and the overlay's lines cannot drift away from the
-# bands they are drawn on. Re-exported here under the names this module has
-# always used. (`spyde.ebsd.bands` is numpy-only and imports nothing from
-# spyde outside `spyde.ebsd`, so this cannot cycle.)
-from spyde.ebsd.bands import (                                      # noqa: E402
+# from there, so the overlay's lines cannot drift away from the bands they are
+# drawn on. Re-exported here under the names this module has always used.
+from de_ebsd.pipeline.ebsd.bands import (                                      # noqa: E402
     cubic_reflectors as _cubic_reflectors,
     detector_directions,
     euler_to_matrix as _euler_to_matrix,

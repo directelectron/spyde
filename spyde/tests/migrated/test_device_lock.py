@@ -57,6 +57,15 @@ def _lock_is_held_by_me() -> bool:
 class TestSharedLockIdentity:
     """Every torch user must serialise against the SAME object."""
 
+    def test_spydes_lock_is_de_ebsds(self):
+        """de-ebsd's EBSD indexing, refinement and background removal run in
+        this process too: a second lock object would let them submit
+        alongside SpyDE's torch users."""
+        from de_ebsd.pipeline import device_lock as de_ebsd_lock
+
+        assert DEVICE_LOCK is de_ebsd_lock.DEVICE_LOCK
+        assert accelerator_lock is de_ebsd_lock.accelerator_lock
+
     def test_find_vectors_torch_reuses_the_shared_lock(self):
         from spyde.actions import find_vectors_torch
 
@@ -103,8 +112,10 @@ class TestAcceleratorLock:
     def test_syncs_before_release(self, monkeypatch):
         """The device must be quiesced at the hand-off: releasing while kernels
         are in flight lets the next thread submit into a live encoder."""
+        from de_ebsd.pipeline import device_lock as owner
+
         calls = []
-        monkeypatch.setattr(device_lock, "mps_sync", lambda: calls.append("sync"))
+        monkeypatch.setattr(owner, "mps_sync", lambda: calls.append("sync"))
         with accelerator_lock(_FakeDev()):
             pass
         assert calls == ["sync"]
@@ -321,7 +332,7 @@ class TestZeroThreeZeroPathsTakeLock:
 
     def test_dictionary_index_locks(self, monkeypatch):
         pytest.importorskip("torch")
-        from spyde.ebsd import indexing
+        from de_ebsd.pipeline.ebsd import indexing
 
         seen = self._spy(monkeypatch, indexing)
         rng = np.random.default_rng(0)
@@ -334,7 +345,7 @@ class TestZeroThreeZeroPathsTakeLock:
         """The band overlay's per-navigator-move match — the concurrent
         submitter most likely to overlap a running index."""
         pytest.importorskip("torch")
-        from spyde.ebsd import indexing
+        from de_ebsd.pipeline.ebsd import indexing
 
         rng = np.random.default_rng(0)
         idx = indexing.SinglePatternIndexer(
@@ -346,7 +357,7 @@ class TestZeroThreeZeroPathsTakeLock:
 
     def test_remove_background_locks(self, monkeypatch):
         pytest.importorskip("torch")
-        from spyde.ebsd import preprocess
+        from de_ebsd.pipeline.ebsd import preprocess
 
         seen = self._spy(monkeypatch, preprocess)
         rng = np.random.default_rng(0)
@@ -358,7 +369,7 @@ class TestZeroThreeZeroPathsTakeLock:
 
     def test_average_dot_product_map_locks(self, monkeypatch):
         pytest.importorskip("torch")
-        from spyde.ebsd import preprocess
+        from de_ebsd.pipeline.ebsd import preprocess
 
         seen = self._spy(monkeypatch, preprocess)
         rng = np.random.default_rng(0)
@@ -373,7 +384,7 @@ class TestZeroThreeZeroPathsTakeLock:
         call site that submitted to Metal unserialised (the macOS-CI SIGABRT
         at the ebsd_wizard tests)."""
         pytest.importorskip("torch")
-        from spyde.ebsd import refine
+        from de_ebsd.pipeline.ebsd import refine
 
         seen = self._spy(monkeypatch, refine)
         refine.BandSimulator((8, 8), device="cpu")
@@ -384,7 +395,7 @@ class TestZeroThreeZeroPathsTakeLock:
         thread while the previous wizard's band overlay may still be matching
         — every one of its submissions must serialise."""
         pytest.importorskip("torch")
-        from spyde.ebsd import indexing, refine
+        from de_ebsd.pipeline.ebsd import indexing, refine
 
         seen = self._spy(monkeypatch, indexing)
         seen_ctor = self._spy(monkeypatch, refine)
@@ -396,7 +407,7 @@ class TestZeroThreeZeroPathsTakeLock:
 
     def test_refine_orientations_locks(self, monkeypatch):
         pytest.importorskip("torch")
-        from spyde.ebsd import refine
+        from de_ebsd.pipeline.ebsd import refine
 
         seen = self._spy(monkeypatch, refine)
         rng = np.random.default_rng(0)

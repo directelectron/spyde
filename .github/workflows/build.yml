@@ -42,8 +42,6 @@ jobs:
             cat >> "$GITHUB_OUTPUT" <<'OUT'
           test<<JSON
           {"include":[
-            {"os":"ubuntu-latest","python-version":"3.10","group":1},
-            {"os":"ubuntu-latest","python-version":"3.10","group":2},
             {"os":"ubuntu-latest","python-version":"3.11","group":1},
             {"os":"ubuntu-latest","python-version":"3.11","group":2},
             {"os":"ubuntu-latest","python-version":"3.12","group":1},
@@ -66,7 +64,7 @@ jobs:
             cat >> "$GITHUB_OUTPUT" <<'OUT'
           test<<JSON
           {"os":["ubuntu-latest","windows-latest","macos-latest"],
-           "python-version":["3.10","3.11","3.12","3.13"],
+           "python-version":["3.11","3.12","3.13"],
            "group":[0]}
           JSON
           extras={"group":[0]}

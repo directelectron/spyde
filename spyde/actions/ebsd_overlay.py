@@ -4,7 +4,7 @@ The counterpart of the orientation template overlay: index the pattern under
 the crosshair and draw the matched orientation back on top of it. A 4D-STEM
 template match is a set of SPOTS, so that overlay draws circles; an EBSD match
 is a set of BANDS, and a band's centre is a straight LINE on a flat detector
-(:mod:`spyde.ebsd.bands`), so this one draws line segments.
+(:mod:`de_ebsd.pipeline.ebsd.bands`), so this one draws line segments.
 
 Both the geometry and the reflector set come from the wizard's dictionary, so
 the lines are by construction the centres of the bands the dictionary entry was
@@ -34,7 +34,7 @@ def ebsd_bands(frame, *, indexer, reflectors, detector, pc, correct, n_bands,
     the detector. ``match`` carries the orientation and its score for the
     caret's readout. *geometry* is the detector's angles relative to the
     sample, the same ones the dictionary was simulated with."""
-    from spyde.ebsd.bands import band_lines, zone_axis_points
+    from de_ebsd.pipeline.ebsd.bands import band_lines, zone_axis_points
 
     geometry = geometry or {}
     frame = np.asarray(frame, dtype=float)
