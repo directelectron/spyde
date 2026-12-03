@@ -566,21 +566,27 @@ class Plot:
             return False
 
     def _leave_tile_mode(self) -> None:
-        """Drop tile mode, so the next frame starts it afresh or draws plain.
+        """Make the next frame bring its own tile band.
 
         Tile mode encodes pixels to 8 bits over a band it fixes from its first
         frame and then holds, so a contrast change only re-windows. Another
         node's frames can sit wholly outside that band: a detector binned 4 x 4
         is 16 times the root's counts, so every pixel clipped to the top code
-        and the binned node's display window drew them black. Every frame on a
-        tiled plot keeps that band, a small one too, so the window has to leave
-        tile mode when it changes node."""
+        and the binned node's display window drew them black. anyplotlib's
+        ``reset_tile_band`` (CSSFrancis/anyplotlib#89) clears the band and keeps
+        tile mode; without it, leaving tile mode is the only way to drop the
+        band."""
         p2 = getattr(self, "_plot2d", None)
-        if p2 is not None and getattr(p2, "_tile_on", False):
-            try:
-                p2._disable_tile()
-            except Exception as e:
-                logger.debug("leaving tile mode failed: %s", e)
+        if p2 is None or not getattr(p2, "_tile_on", False):
+            return
+        reset = getattr(p2, "reset_tile_band", None)
+        if reset is not None:
+            reset()
+            return
+        try:
+            p2._disable_tile()
+        except Exception as e:
+            logger.debug("leaving tile mode failed: %s", e)
         self._gpu_tile_backend = None
 
     # ── Public display interface ───────────────────────────────────────────────
