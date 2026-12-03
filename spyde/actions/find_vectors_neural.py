@@ -87,11 +87,8 @@ def _counts_radius(frame: np.ndarray, spot_radius: Optional[float]) -> float:
     """Radius (px) of the aperture a disk's counts are read in for its sigma: the
     user's Spot size, else the same autocorrelation disk-size estimate the network
     scales by. The batch reads it once per block (first frame), as it does the scale."""
-    if spot_radius:
-        return float(spot_radius)
-    from spyde.models.preprocess import estimate_disk_diameter
-    d = estimate_disk_diameter(np.asarray(frame, np.float32))
-    return float(np.clip(0.5 * d, 2.0, 64.0)) if np.isfinite(d) else _INTENSITY_RADIUS
+    from spyde.models.preprocess import spot_radius_px
+    return spot_radius_px(frame, spot_radius, _INTENSITY_RADIUS)
 
 
 def _disk_counts(frame: np.ndarray, pos: np.ndarray, radius: float):
@@ -151,28 +148,12 @@ def _refined(frames, preds, spot_radius, refine=False, friedel=False, device=Non
     With ``refine`` off the predictions come back as they went in.
     ``device_frames`` is ``frames`` already on ``device`` (see
     ``refine_centres``); both steps cut their windows from it."""
-    from spyde.models.centre_refine import (CENTRE_MODEL, FRIEDEL_MODEL,
-                                            load_step, refine_centres)
+    from spyde.models.centre_refine import run_steps, step_ids
 
     if not refine:
         return preds, [None] * len(preds)
-    positions = [p[:, :2] for p in preds]
-    sigmas = None
-    model_ids = [CENTRE_MODEL] + ([FRIEDEL_MODEL] if friedel else [])
-    for model_id in model_ids:
-        refiner = load_step(model_id, device)
-        if refiner is None:
-            continue
-        stepped, step_sigmas = refine_centres(frames, positions, spot_radius, refiner,
-                                              device_frames=device_frames)
-        if step_sigmas is not None:
-            if sigmas is None:
-                sigmas = step_sigmas
-            else:
-                # A disk this step kept (NaN) keeps the earlier step's uncertainty.
-                sigmas = [np.where(np.isnan(current), previous, current)
-                          for previous, current in zip(sigmas, step_sigmas)]
-        positions = stepped
+    positions, sigmas = run_steps(frames, [p[:, :2] for p in preds], spot_radius,
+                                  step_ids(refine, friedel), device, device_frames)
     if sigmas is None:
         sigmas = [None] * len(preds)
     refined = []
