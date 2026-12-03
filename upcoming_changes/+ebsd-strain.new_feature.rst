@@ -1,0 +1,1 @@
+EBSD Strain (beta) fits every pattern of a recorded EBSD scan against a reference area you drag onto a strain-free region, over the whole pattern and on a CUDA GPU, with the camera's fixed pixel pattern divided out and a purple cross marking the pattern center each pattern is fitted at, which can follow the beam across the scan as Autopilot's does.

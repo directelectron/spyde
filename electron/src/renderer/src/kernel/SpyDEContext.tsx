@@ -1442,6 +1442,9 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
         // best-match readout under the crosshair.
         case 'ebsd_dictionary_ready':
         case 'ebsd_match':
+        // EBSD Strain: the scan's fit finished.
+        case 'ebsd_strain_done':
+        case 'ebsd_strain_setup':
         // The Examples menu's contents (em-database): techniques, sizes,
         // shapes and which datasets are already downloaded. Consumed by
         // MenuBar, which asks for it every time the menu opens.
