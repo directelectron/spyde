@@ -372,6 +372,11 @@ def _do_compute_vectors(
     # scan neighbours.
     if bool(params.get("persistence", False)):
         depth_px = max(depth_px, 1)
+    # Averaging each pattern with its 8 scan neighbors needs the same one-position
+    # ring, or a chunk's edge would average against itself.
+    scan_average = bool(params.get("scan_average", False))
+    if scan_average:
+        depth_px = max(depth_px, 1)
 
     method = str(params.get("method", METHOD_NXCORR)).lower()
     kernel_r = int(params["kernel_radius"])
@@ -525,6 +530,7 @@ def _do_compute_vectors(
         spot_radius=spot_radius,
         refine_centres=refine_centres,
         friedel_partner=friedel_partner,
+        scan_average=scan_average,
     )
 
     # Resolve the distributed client up front — needed both to decide on GPU

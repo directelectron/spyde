@@ -65,6 +65,10 @@ PARAMETERS = {
     },
 }
 _CROSS_COLOR = "#ffcc00"
+# On a vectors window only positions whose beam candidate is this many times
+# brighter than every other disk place the beam (vectors_center.beam_standout):
+# elsewhere the candidate may be a Bragg disk, and those positions take the plane.
+_MIN_STANDOUT = 1.5
 _REGION_COLOR = "#ffcc00"    # the half_square_width centering window outline
 _FOUND_COLOR = "#a6e3a1"     # the found beam-centre marker
 
@@ -289,7 +293,7 @@ def _run_on_vectors(session, src, tree, signal, vectors, half_width_px: int,
             else:
                 centred, shift, found = center_on_beam(
                     vectors, sig_ax, half_width_px, plane=plane,
-                    corner_fraction=corner_fraction)
+                    corner_fraction=corner_fraction, min_standout=_MIN_STANDOUT)
                 if centred is None:
                     emit_error("Center Zero Beam: no vector inside the box at "
                                "any position — widen the box")

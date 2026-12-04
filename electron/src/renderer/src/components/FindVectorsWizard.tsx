@@ -65,7 +65,7 @@ interface FvSaved {
   sigma1: number; sigma2: number; bgSigma: number
   threshold: number; minDist: number; subpixel: boolean; beamstop: boolean
   beamstopDilate: number; showTransform: boolean; persistence: boolean
-  friedelPartner: boolean; centerBeam: boolean; extraOpen: boolean
+  friedelPartner: boolean; centerBeam: boolean; scanAverage: boolean; extraOpen: boolean
 }
 const _fvStore = new Map<number, FvSaved>()
 
@@ -93,6 +93,7 @@ export function FindVectorsWizard({ caretPos, windowId, sendAction, onClose }: P
   const [persistence, setPersistence] = React.useState(saved?.persistence ?? false)
   const [friedelPartner, setFriedelPartner] = React.useState(saved?.friedelPartner ?? true)
   const [centerBeam, setCenterBeam] = React.useState(saved?.centerBeam ?? true)
+  const [scanAverage, setScanAverage] = React.useState(saved?.scanAverage ?? false)
   const [extraOpen, setExtraOpen] = React.useState(saved?.extraOpen ?? false)
   const [status, setStatus] = React.useState('Tune the parameters — peaks preview under the crosshair.')
   const [estimating, setEstimating] = React.useState(true)
@@ -107,15 +108,15 @@ export function FindVectorsWizard({ caretPos, windowId, sendAction, onClose }: P
   React.useEffect(() => {
     _fvStore.set(windowId, {
       method, modelId, sigma, radius, sigma1, sigma2, bgSigma, threshold, minDist, subpixel,
-      beamstop, beamstopDilate, showTransform, persistence, friedelPartner, centerBeam, extraOpen,
+      beamstop, beamstopDilate, showTransform, persistence, friedelPartner, centerBeam, scanAverage, extraOpen,
     })
   }, [windowId, method, modelId, sigma, radius, sigma1, sigma2, bgSigma, threshold, minDist,
       subpixel, beamstop, beamstopDilate, showTransform, persistence, friedelPartner, centerBeam,
-      extraOpen])
+      scanAverage, extraOpen])
 
   // Live refs so the debounced tune always sends the latest of EVERY control.
-  const vals = React.useRef({ method, modelId, sigma, radius, sigma1, sigma2, bgSigma, threshold, minDist, subpixel, beamstop, beamstopDilate, showTransform, persistence, friedelPartner, centerBeam })
-  vals.current = { method, modelId, sigma, radius, sigma1, sigma2, bgSigma, threshold, minDist, subpixel, beamstop, beamstopDilate, showTransform, persistence, friedelPartner, centerBeam }
+  const vals = React.useRef({ method, modelId, sigma, radius, sigma1, sigma2, bgSigma, threshold, minDist, subpixel, beamstop, beamstopDilate, showTransform, persistence, friedelPartner, centerBeam, scanAverage })
+  vals.current = { method, modelId, sigma, radius, sigma1, sigma2, bgSigma, threshold, minDist, subpixel, beamstop, beamstopDilate, showTransform, persistence, friedelPartner, centerBeam, scanAverage }
   const params = () => {
     const v = vals.current
     const neural = v.method === 'neural'
@@ -137,6 +138,7 @@ export function FindVectorsWizard({ caretPos, windowId, sendAction, onClose }: P
       refine_centres: neural,
       friedel_partner: neural && v.friedelPartner,
       center_beam: v.centerBeam,
+      scan_average: v.scanAverage,
     }
   }
 
@@ -369,6 +371,10 @@ export function FindVectorsWizard({ caretPos, windowId, sendAction, onClose }: P
             unless a beam stop hides it. The preview is not moved. */}
         <Check testid="fv-center-beam" checked={centerBeam} onChange={setCenterBeam}
           label="Center on zero beam" />
+        {/* Each pattern averaged with its 8 scan neighbors before detection:
+            ~3x less position scatter, a strain map smoothed over 3x3. */}
+        <Check testid="fv-scan-average" checked={scanAverage} onChange={live(setScanAverage)}
+          label="Average 3×3 scan positions" />
       </div>
       <Disclosure label="Extra" testid="fv-extra" open={extraOpen} onToggle={() => setExtraOpen((v) => !v)}>
         <Check testid="fv-beamstop" checked={beamstop} onChange={live(setBeamstop)}

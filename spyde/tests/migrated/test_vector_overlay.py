@@ -57,10 +57,12 @@ def _drawn_offsets(plot, node):
 
 
 def _find_vectors(session, plot, tree):
+    # Uncentered: the source overlay marks where each vector was found, and the
+    # tests compare it with the result's vectors, which centering would move.
     session._dispatch_toolbar_action(
         plot, "Find Diffraction Vectors",
         {"sigma": 1.0, "kernel_radius": 5, "threshold": 0.4,
-         "min_distance": 3, "subpixel": True},
+         "min_distance": 3, "subpixel": True, "center_beam": False},
     )
     assert _wait(lambda: getattr(tree, "_vector_overlay", None) is not None), \
         "overlay never attached to the source tree"

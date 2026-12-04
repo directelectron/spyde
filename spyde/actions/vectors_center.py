@@ -9,6 +9,13 @@ the scan coils, and a plane is what a per-position estimate noisily samples),
 and move every vector by centre minus plane. Positions where no vector fell
 in the box take the plane too, which is what a plane is for.
 
+Only positions where the beam stands out from every other disk should place
+the plane. In a thick crystal the beam is often no brighter than the Bragg
+disks, and the brightest vector there is a disk; vacuum and amorphous
+positions show the beam alone. On a 128 x 128 BTO scan, a plane through the
+4001 such positions fit the beam to 0.1 px rms and carried it across the
+crystal, where the beam moved about 9.5 px with the scan.
+
 This is what "centre the beam, then find vectors" costs on the frames, done
 after the fact on the peaks — the same shift, without touching a frame.
 """
@@ -62,33 +69,39 @@ def _beam_rows(vecs, center_xy, half_width):
     return best
 
 
-def beam_per_position(vecs, centre_xy, half_width) -> np.ndarray:
+def beam_per_position(vecs, centre_xy, half_width,
+                      min_standout: float | None = None) -> np.ndarray:
     """``(ny, nx, 2)`` — the brightest vector inside the box at each scan
-    position, in the vectors' own units; NaN where the box holds none."""
+    position, in the vectors' own units; NaN where the box holds none, or,
+    with *min_standout*, where it is not that many times brighter than every
+    other disk (:func:`beam_standout`)."""
     ny, nx = vecs.nav_shape
     best = _beam_rows(vecs, centre_xy, half_width)
     beam = np.full((ny * nx, 2), np.nan)
     found = best >= 0
+    if min_standout is not None:
+        found &= beam_standout(vecs, centre_xy, half_width).ravel() >= float(min_standout)
     beam[found] = np.asarray(vecs.flat_buffer)[best[found]][:, [COL_KX, COL_KY]]
     return beam.reshape(ny, nx, 2)
 
 
-def beam_contrast(vecs, center_xy, half_width) -> float:
-    """How much brighter the beam candidate is than the brightest vector of
-    any other disk in the same pattern: the median over the scan of their
-    intensity ratio.
+def beam_standout(vecs, center_xy, half_width) -> np.ndarray:
+    """``(ny, nx)`` — how many times brighter each position's beam candidate
+    is than the brightest vector of any other disk in its pattern.
 
-    A Bragg spot has a Friedel partner of nearly equal intensity, so when a
-    beam stop hides the beam and a spot is taken for it the ratio sits at ~1
-    (measured 1.00–1.11 on si_grains, sped_ag and mgo_nanocrystals with the
-    beam masked), while a visible beam stands well clear (6.7–16 on the same
-    scans). Vectors within one disk radius of the candidate are the same disk
-    found again, not another spot, and are left out. NaN when no position has
-    both a candidate and another disk."""
-    n_positions = int(np.prod(vecs.nav_shape))
+    A Bragg spot has a Friedel partner of nearly equal intensity, so where a
+    spot is taken for the beam (behind a beam stop, or in a thick crystal) the
+    ratio sits near 1 (measured 1.00–1.11 on si_grains, sped_ag and
+    mgo_nanocrystals with the beam masked), while a visible beam stands well
+    clear (6.7–16 on the same scans). Vectors within one disk radius of the
+    candidate are the same disk found again, not another spot, and are left
+    out. A beam with no other disk in its pattern (vacuum) is ``inf``; a
+    position with no candidate is NaN."""
+    ny, nx = vecs.nav_shape
+    n_positions = ny * nx
     rows = np.asarray(vecs.flat_buffer)
     if rows.shape[0] == 0:
-        return float("nan")
+        return np.full((ny, nx), np.nan)
     best = _beam_rows(vecs, center_xy, half_width)
     position, _ = _rows_in_box(vecs, center_xy, half_width)
     intensity = rows[:, COL_INTENSITY]
@@ -99,10 +112,13 @@ def beam_contrast(vecs, center_xy, half_width) -> float:
     elsewhere = (beam_row >= 0) & (distance > disk_radius)
     other_max = np.zeros(n_positions)
     np.maximum.at(other_max, position[elsewhere], intensity[elsewhere])
-    usable = (best >= 0) & (other_max > 0)
-    if not usable.any():
-        return float("nan")
-    return float(np.median(intensity[best[usable]] / other_max[usable]))
+    standout = np.full(n_positions, np.nan)
+    found = best >= 0
+    alone = found & (other_max <= 0)
+    standout[alone] = np.inf
+    beside = found & (other_max > 0)
+    standout[beside] = intensity[best[beside]] / other_max[beside]
+    return standout.reshape(ny, nx)
 
 
 def fit_plane(values: np.ndarray) -> np.ndarray:
@@ -122,8 +138,24 @@ def fit_plane(values: np.ndarray) -> np.ndarray:
     return coefficients[0] + coefficients[1] * ix + coefficients[2] * iy
 
 
+def _plane_without_outliers(values: np.ndarray) -> np.ndarray:
+    """:func:`fit_plane`, refit once without the entries more than three
+    robust standard deviations off the first fit: a Bragg disk that happens to
+    stand out at a crystal position should not pull the plane."""
+    first = fit_plane(values)
+    residual = values - first
+    finite = np.isfinite(residual)
+    if finite.sum() < 4:
+        return first
+    spread = 1.4826 * np.median(np.abs(residual[finite] - np.median(residual[finite])))
+    if spread <= 0:
+        return first
+    return fit_plane(np.where(np.abs(residual) <= 3.0 * spread, values, np.nan))
+
+
 def centring_shifts(vecs, centre_xy, half_width, plane: bool = True,
-                    corner_fraction: float | None = None):
+                    corner_fraction: float | None = None,
+                    min_standout: float | None = None):
     """``(ny, nx, 2)`` — what to add to every vector at each position so the
     beam lands on *centre_xy*; with *plane* the shift is the fitted plane
     everywhere, without it each position keeps its own beam and only the
@@ -131,16 +163,18 @@ def centring_shifts(vecs, centre_xy, half_width, plane: bool = True,
 
     A *corner_fraction* fits the plane through the four scan-corner blocks
     only (:func:`spyde.corners.corner_reference`), for a scan whose middle
-    holds a sample that would bias it."""
-    beam = beam_per_position(vecs, centre_xy, half_width)
+    holds a sample that would bias it. With *min_standout*, only positions
+    where the beam stands out that far count as found (:func:`beam_standout`),
+    and the plane through them is refit without outliers."""
+    beam = beam_per_position(vecs, centre_xy, half_width, min_standout=min_standout)
     shift = np.stack([float(centre_xy[0]) - beam[..., 0],
                       float(centre_xy[1]) - beam[..., 1]], axis=-1)
     if corner_fraction is not None:
         from spyde.corners import corner_reference
         fitted = corner_reference(shift, corner_fraction)
     else:
-        fitted = np.stack([fit_plane(shift[..., 0]), fit_plane(shift[..., 1])],
-                          axis=-1)
+        plane_of = _plane_without_outliers if min_standout is not None else fit_plane
+        fitted = np.stack([plane_of(shift[..., 0]), plane_of(shift[..., 1])], axis=-1)
     if plane:
         return fitted, beam
     return np.where(np.isfinite(shift), shift, fitted), beam
@@ -189,10 +223,12 @@ def with_origin_at(vecs, origin_xy, sig_axes):
 
 
 def center_vectors(vecs, centre_xy, half_width, plane: bool = True,
-                   corner_fraction: float | None = None):
+                   corner_fraction: float | None = None,
+                   min_standout: float | None = None):
     """Centre a vectors object. Returns ``(centred, shift, beam)``."""
     shift, beam = centring_shifts(vecs, centre_xy, half_width, plane=plane,
-                                  corner_fraction=corner_fraction)
+                                  corner_fraction=corner_fraction,
+                                  min_standout=min_standout)
     return shifted_vectors(vecs, shift), shift, beam
 
 
@@ -203,21 +239,24 @@ def detector_center(sig_axes):
 
 
 def center_on_beam(vecs, sig_axes, half_width_px: int = 0, plane: bool = True,
-                   corner_fraction: float | None = None):
+                   corner_fraction: float | None = None,
+                   min_standout: float | None = None):
     """Center *vecs* on the zero beam and make the beam the origin.
 
     The beam is searched for in a box of half-width *half_width_px* pixels
     around the middle of the detector (0 searches the whole pattern);
-    *corner_fraction* fits the plane through the scan corners alone (see
+    *corner_fraction* fits the plane through the scan corners alone and
+    *min_standout* only through the positions where the beam stands out (see
     ``centring_shifts``).
     Returns ``(centered, shift, found)`` — *found* is how many scan positions
-    had a vector in the box; with none, *centered* is None."""
+    placed the beam; with none, *centered* is None."""
     center = detector_center(sig_axes)
     scale = abs(float(sig_axes[0].scale))
     half = (half_width_px if half_width_px > 0
             else max(int(sig_axes[0].size), int(sig_axes[1].size))) * scale
     centered, shift, beam = center_vectors(vecs, center, half, plane=plane,
-                                          corner_fraction=corner_fraction)
+                                          corner_fraction=corner_fraction,
+                                          min_standout=min_standout)
     found = int(np.isfinite(beam[..., 0]).sum())
     if found == 0:
         return None, shift, 0
