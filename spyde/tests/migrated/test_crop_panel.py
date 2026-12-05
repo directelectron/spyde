@@ -329,6 +329,27 @@ class TestResult:
             reader.sum_points(np.array([[0, 0, 0], [1, 2, 3]])),
             expected[0, 0, 0] + expected[1, 2, 3])
 
+    def test_a_region_over_a_source_that_cannot_sum_goes_frame_by_frame(self, opened):
+        """A binary file's reader reads frames, it does not sum them: the
+        crop's region then declines, so the region takes the per-frame path
+        and its threaded, incremental integrator rather than a serial loop."""
+        from spyde.array_cache.nav_read import _reader_for
+
+        view = opened("5D")
+        crop_set_range(view.session, view.plot, {"ranges": {"nav0": (2, 6)}})
+        crop_run(view.session, view.plot)
+        result = view.session.signal_trees[-1]
+        plot = next(p for p in view.session._plots
+                    if p.signal_tree is result and not p.is_navigator)
+        reader = _reader_for(plot, result.root, result.root.data)
+
+        class FramesOnly:
+            def __init__(self, source):
+                self.read_frame = source.read_frame
+
+        reader.source_reader = FramesOnly(reader.source_reader)
+        assert reader.sum_points(np.array([[0, 0, 0], [1, 2, 1]])) is None
+
     def test_a_time_series_of_scans_keeps_both_navigators(self, opened):
         view = opened("5D")
         crop_set_range(view.session, view.plot, {"ranges": {

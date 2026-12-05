@@ -477,14 +477,17 @@ def _link_to_source(cropped, source, ranges: dict) -> None:
     the link is in data order."""
     from spyde.array_cache.readers.source_view import attach_source_view
 
-    am = source.axes_manager
-    nav = [ranges.get(f"nav{index}", (0, int(axis.size)))
-           for index, axis in enumerate(am.navigation_axes)][::-1]
-    sig = [ranges.get(f"sig{index}", (0, int(axis.size)))
-           for index, axis in enumerate(am.signal_axes)][::-1]
+    if cropped is source:
+        return
+    axes_manager = source.axes_manager
+    navigation_ranges = [ranges.get(f"nav{index}", (0, int(axis.size)))
+                         for index, axis in enumerate(axes_manager.navigation_axes)][::-1]
+    signal_ranges = [ranges.get(f"sig{index}", (0, int(axis.size)))
+                     for index, axis in enumerate(axes_manager.signal_axes)][::-1]
     attach_source_view(cropped, source,
-                       nav_start=[int(start) for start, _stop in nav],
-                       sig_slices=tuple(slice(int(start), int(stop)) for start, stop in sig))
+                       navigation_start=[int(start) for start, _stop in navigation_ranges],
+                       signal_slices=tuple(slice(int(start), int(stop))
+                                           for start, stop in signal_ranges))
 
 
 def cropped_navigator(tree, source, cropped, ranges: dict):

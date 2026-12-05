@@ -274,17 +274,17 @@ def _open_scan_binned(session, tree, source, kwargs):
     navigation = int(source.axes_manager.navigation_dimension)
     binned = source.rebin(scale=factors, dtype=kwargs.get("dtype"))
     # factors are display order; the link and the arrays are data order.
-    nav_factor = factors[:navigation][::-1]
-    attach_source_view(binned, source, nav_factor=nav_factor,
-                       sig_factor=factors[navigation:][::-1])
+    navigation_factor = factors[:navigation][::-1]
+    attach_source_view(binned, source, navigation_factor=navigation_factor,
+                       signal_factor=factors[navigation:][::-1])
     _record_binning(binned, source)
     navigator = None
     full = finished_navigator(tree, source)
     if full is not None:
         shape = []
-        for size, factor in zip(full.shape, nav_factor):
+        for size, factor in zip(full.shape, navigation_factor):
             shape += [size // factor, factor]
-        summed = full.reshape(shape).sum(axis=tuple(range(1, 2 * len(nav_factor), 2)))
+        summed = full.reshape(shape).sum(axis=tuple(range(1, 2 * len(navigation_factor), 2)))
         navigator = navigator_signal(summed, binned)
     title = _signal_title(source)
     tree = open_result_tree(

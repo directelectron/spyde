@@ -37,47 +37,57 @@ class SourceView:
     """How a view's data is made from its *source* signal, axis by axis in
     DATA order (slowest first, as ``signal.data`` is laid out):
 
-    * ``nav_start``, ``nav_factor``: output scan index ``i`` covers source
-      indices ``nav_start + i * nav_factor`` up to ``+ nav_factor`` (a crop has
+    * ``navigation_start``, ``navigation_factor``: output scan index ``i`` covers source
+      indices ``navigation_start + i * navigation_factor`` up to ``+ navigation_factor`` (a crop has
       factor 1; a rebin start 0);
-    * ``sig_slices``: the detector slice taken from each source frame;
-    * ``sig_factor``: the detector bins summed after the slice."""
+    * ``signal_slices``: the detector slice taken from each source frame;
+    * ``signal_factor``: the detector bins summed after the slice."""
 
     source: object
-    nav_start: tuple[int, ...]
-    nav_factor: tuple[int, ...]
-    sig_slices: tuple[slice, ...]
-    sig_factor: tuple[int, ...]
+    navigation_start: tuple[int, ...]
+    navigation_factor: tuple[int, ...]
+    signal_slices: tuple[slice, ...]
+    signal_factor: tuple[int, ...]
 
     def source_points(self, indices) -> np.ndarray:
-        """``(N, nav_ndim)`` the source points output point *indices* covers."""
+        """``(N, navigation_dimension)`` the source points output point *indices* covers."""
         ranges = [range(start + int(i) * factor, start + (int(i) + 1) * factor)
-                  for i, start, factor in zip(indices, self.nav_start, self.nav_factor)]
+                  for i, start, factor in zip(indices, self.navigation_start, self.navigation_factor)]
         return np.array(list(itertools.product(*ranges)), dtype=np.int64)
 
     def frame(self, source_frame):
         """The view's detector frame from a source frame (or a sum of them)."""
-        frame = np.asarray(source_frame)[self.sig_slices]
-        if any(factor > 1 for factor in self.sig_factor):
+        frame = np.asarray(source_frame)[self.signal_slices]
+        if any(factor > 1 for factor in self.signal_factor):
             shape = []
-            for size, factor in zip(frame.shape, self.sig_factor):
+            for size, factor in zip(frame.shape, self.signal_factor):
                 shape += [size // factor, factor]
-            frame = frame.reshape(shape).sum(axis=tuple(range(1, 2 * len(self.sig_factor), 2)))
+            frame = frame.reshape(shape).sum(axis=tuple(range(1, 2 * len(self.signal_factor), 2)))
         return frame
 
 
-def attach_source_view(view_signal, source_signal, *, nav_start=None, nav_factor=None,
-                       sig_slices=None, sig_factor=None) -> None:
+def attach_source_view(view_signal, source_signal, *, navigation_start=None,
+                       navigation_factor=None, signal_slices=None,
+                       signal_factor=None) -> None:
     """Record on *view_signal* that it is a view of *source_signal* (all in
-    DATA order). Missing parts mean "unchanged"."""
-    nav_ndim = source_signal.axes_manager.navigation_dimension
-    sig_ndim = source_signal.axes_manager.signal_dimension
+    DATA order). Missing parts mean "unchanged".
+
+    Only a lazy view is linked: an eager one already holds its frames and is
+    read from memory, so a link would only keep the source's array alive
+    after the source's window closes."""
+    if not getattr(view_signal, "_lazy", False):
+        return
+    navigation_dimension = source_signal.axes_manager.navigation_dimension
+    signal_dimension = source_signal.axes_manager.signal_dimension
     view_signal._spyde_source_view = SourceView(
         source=source_signal,
-        nav_start=tuple(int(v) for v in (nav_start or (0,) * nav_ndim)),
-        nav_factor=tuple(int(v) for v in (nav_factor or (1,) * nav_ndim)),
-        sig_slices=tuple(sig_slices or (slice(None),) * sig_ndim),
-        sig_factor=tuple(int(v) for v in (sig_factor or (1,) * sig_ndim)))
+        navigation_start=tuple(int(value) for value in
+                               (navigation_start or (0,) * navigation_dimension)),
+        navigation_factor=tuple(int(value) for value in
+                                (navigation_factor or (1,) * navigation_dimension)),
+        signal_slices=tuple(signal_slices or (slice(None),) * signal_dimension),
+        signal_factor=tuple(int(value) for value in
+                            (signal_factor or (1,) * signal_dimension)))
 
 
 def source_view_of(signal) -> SourceView | None:
@@ -90,17 +100,17 @@ def build_source_view_reader(signal, data, view: SourceView, source_reader):
     if view is None or source_reader is None:
         return None
     try:
-        nav_ndim = signal.axes_manager.navigation_dimension
+        navigation_dimension = signal.axes_manager.navigation_dimension
         source_data = view.source.data
-        if len(view.nav_start) != nav_ndim or source_data.ndim != data.ndim:
+        if len(view.navigation_start) != navigation_dimension or source_data.ndim != data.ndim:
             return None
-        nav_shape = tuple(int(v) for v in data.shape[:nav_ndim])
-        for start, factor, size, source_size in zip(view.nav_start, view.nav_factor,
-                                                    nav_shape, source_data.shape[:nav_ndim]):
+        nav_shape = tuple(int(v) for v in data.shape[:navigation_dimension])
+        for start, factor, size, source_size in zip(view.navigation_start, view.navigation_factor,
+                                                    nav_shape, source_data.shape[:navigation_dimension]):
             if start < 0 or factor < 1 or start + size * factor > int(source_size):
                 return None
-        probe = view.frame(np.zeros(source_data.shape[nav_ndim:], np.uint8))
-        if tuple(probe.shape) != tuple(int(v) for v in data.shape[nav_ndim:]):
+        probe = view.frame(np.zeros(source_data.shape[navigation_dimension:], np.uint8))
+        if tuple(probe.shape) != tuple(int(v) for v in data.shape[navigation_dimension:]):
             return None
     except Exception as e:
         log.debug("source view did not resolve: %s", e)
@@ -117,12 +127,12 @@ class SourceViewReader:
         self.data = data
         self.view = view
         self.source_reader = source_reader
-        self._nav_ndim = signal.axes_manager.navigation_dimension
-        self._binned = any(factor > 1 for factor in view.nav_factor)
+        self._navigation_dimension = signal.axes_manager.navigation_dimension
+        self._binned = any(factor > 1 for factor in view.navigation_factor)
 
     @property
     def frame_bytes(self) -> int:
-        return int(np.prod(self.data.shape[self._nav_ndim:])) * self.data.dtype.itemsize
+        return int(np.prod(self.data.shape[self._navigation_dimension:])) * self.data.dtype.itemsize
 
     def is_chunk_resident(self, indices) -> bool:
         probe = getattr(self.source_reader, "is_chunk_resident", None)
@@ -157,7 +167,15 @@ class SourceViewReader:
 
     def sum_points(self, points, out_dtype=np.float32):
         """A region of the view: its source points summed by the source's
-        reader, transformed once (both transforms are linear)."""
+        reader, transformed once (both transforms are linear).
+
+        ``None`` when the source's reader cannot sum points itself (a binary
+        file's reader, which reads exactly the frames asked for): the region
+        then takes the per-frame path, whose integrator threads the sum and
+        reuses the previous drag step's, where a loop here would do neither."""
+        if getattr(self.source_reader, "sum_points", None) is None:
+            return None
         source_points = np.concatenate(
-            [self.view.source_points(np.asarray(p)[:self._nav_ndim]) for p in points])
+            [self.view.source_points(np.asarray(point)[:self._navigation_dimension])
+             for point in points])
         return self.view.frame(self._source_sum(source_points)).astype(out_dtype, copy=False)
