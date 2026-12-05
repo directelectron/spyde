@@ -250,10 +250,47 @@ class Rebin2DAction(TransformAction):
         # Taken before the run: it switches the window to the new node, and
         # `self.signal` follows the window.
         source = self.signal
+        kwargs = self.build_kwargs(source, **self._resolved_params(params))
+        navigation = int(source.axes_manager.navigation_dimension)
+        if any(factor > 1 for factor in kwargs["scale"][:navigation]):
+            return _open_scan_binned(self.session, self.signal_tree, source, kwargs)
         new = super().run(**params)
         if new is not None:
             _record_binning(new, source)
         return new
+
+
+def _open_scan_binned(session, tree, source, kwargs):
+    """A scan binned opens as its own dataset, as a crop does: its grid is not
+    the source navigator's. Nothing is recomputed — its frames are the
+    source's, read through the source's reader and summed in the bins
+    (array_cache's source-view reader), and its navigator is the source's
+    navigator summed in the same bins."""
+    from spyde.actions.commit import open_result_tree
+    from spyde.actions.crop import _signal_title, finished_navigator, navigator_signal
+    from spyde.array_cache.readers.source_view import attach_source_view
+
+    factors = [int(factor) for factor in kwargs["scale"]]
+    navigation = int(source.axes_manager.navigation_dimension)
+    binned = source.rebin(scale=factors, dtype=kwargs.get("dtype"))
+    # factors are display order; the link and the arrays are data order.
+    navigation_factor = factors[:navigation][::-1]
+    attach_source_view(binned, source, navigation_factor=navigation_factor,
+                       signal_factor=factors[navigation:][::-1])
+    _record_binning(binned, source)
+    navigator = None
+    full = finished_navigator(tree, source)
+    if full is not None:
+        shape = []
+        for size, factor in zip(full.shape, navigation_factor):
+            shape += [size // factor, factor]
+        summed = full.reshape(shape).sum(axis=tuple(range(1, 2 * len(navigation_factor), 2)))
+        navigator = navigator_signal(summed, binned)
+    title = _signal_title(source)
+    tree = open_result_tree(
+        session, title=f"{title} (binned)", signal=binned, navigator_override=navigator,
+        provenance={"action": "Rebin", "source": title, "factors": factors})
+    return tree.root
 
 
 def _axis_label(axis, index: int) -> str:

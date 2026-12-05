@@ -691,10 +691,12 @@ class TestRebinRecordsTheReduction:
             assert once.metadata.get_item(
                 f"{MULTIANGLE_METADATA}.nav_offsets") == [[0, 0], [3, -2]], \
                 "the offsets stay in the composition's pixels"
-            from spyde.actions.lifecycle import show_tree_node
-            show_tree_node(plot, session.signal_trees[0], once)
+            # A scan binned opens as a dataset of its own: bin that again.
+            binned_plot = next(p for p in session._plots
+                               if p.signal_tree is session.signal_trees[-1]
+                               and not getattr(p, "is_navigator", False))
             twice = Rebin2DAction(ActionContext(
-                plot=plot, params=params, action_name="Rebin")).run(**params)
+                plot=binned_plot, params=params, action_name="Rebin")).run(**params)
             recorded = twice.metadata.get_item(
                 f"{MULTIANGLE_METADATA}.binned_by").as_dictionary()
             assert recorded == {"scan": [1, 4], "detector": [4, 4]}, recorded
