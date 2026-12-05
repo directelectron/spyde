@@ -383,6 +383,25 @@ class TestAdapt:
         for point in drawn:
             assert np.hypot(*(ours - point).T).min() < 1e-3
 
+    def test_each_marked_pattern_is_checked_as_if_it_were_alone(self, cpu_models):
+        """The preview steps one pattern at a time; the Friedel step pools the
+        beam over the patterns it is given, so a sparse pattern beside a dense
+        one would otherwise move differently than the preview moves it."""
+        import torch
+        from spyde import models
+        from spyde.models.adapt import Working
+        base, _ = models.get_model(None)
+        dense = _disk_pattern(centres=((26, 26), (26, 70), (70, 26), (70, 70), (48, 48)),
+                              radius=7.0)
+        sparse = _disk_pattern(centres=((30, 62),), radius=7.0)
+        params = dict(PARAMS, spot_radius=7, refine_centres=True, friedel_partner=True)
+        together = Working([dense, sparse], params, base)
+        alone = Working([sparse], params, base)
+        with torch.no_grad():
+            ours = together.peaks(base(together.x))[1]
+            theirs = alone.peaks(base(alone.x))[0]
+        np.testing.assert_allclose(ours, theirs, atol=1e-4)
+
     def test_a_mask_head_model_adapts_with_its_mask(self, cpu_models):
         """A fit from the mask-head detector keeps the head, the operating point
         and the base model untouched."""

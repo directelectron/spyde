@@ -96,11 +96,14 @@ class Working:
         self.shape = frames.shape[1:]
         # The preview re-places each detection with the centre steps, which can
         # move one up to half a spot radius, onto a marked spot as easily as
-        # off it. A mark only counts as learned where the preview agrees.
+        # off it. A mark only counts as learned where the preview agrees, so
+        # each pattern is stepped as the preview steps it: on its own, at its
+        # own spot radius (the Friedel step pools the beam over the patterns
+        # it is given, and a sparse one would borrow the others').
         self.frames = frames
         self.centre_steps = step_ids(bool(params.get("refine_centres", False)),
                                      bool(params.get("friedel_partner", False)))
-        self.centre_radius = spot_radius_px(frames[0], spot_radius)
+        self.centre_radii = [spot_radius_px(frame, spot_radius) for frame in frames]
         self.x = _build_input_stack(frames, torch.device("cpu"), self.factor, self.bg_sigma,
                                     int(getattr(model, "levels", 2)), auto_scale=True,
                                     mad_floor=getattr(model, "mad_floor", None))
@@ -116,10 +119,10 @@ class Working:
         rows = [_frame_rows(found[found[:, 0] == b], self.shape, self.factor, with_width=False)
                 for b in range(outputs[0].shape[0])]
         if self.centre_steps:
-            positions, _ = run_steps(self.frames, [r[:, :2] for r in rows], self.centre_radius,
-                                     self.centre_steps, outputs[0].device)
-            for row, position in zip(rows, positions):
-                row[:, :2] = position
+            for frame, row, radius in zip(self.frames, rows, self.centre_radii):
+                positions, _ = run_steps(frame[None], [row[:, :2]], radius,
+                                         self.centre_steps, outputs[0].device)
+                row[:, :2] = positions[0]
         return rows
 
 
