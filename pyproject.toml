@@ -80,7 +80,7 @@ dependencies = [
     # a reference. Shared with Autopilot, so a fix lands in both.
     "de-ebsd>=0.8.2",
 ]
-description ="DE Visualization tool based on HyperSpy"
+description = "DE Visualization tool based on HyperSpy"
 dynamic = ["version"]
 license = {text = "GPL-3.0-or-later"}
 keywords = [
