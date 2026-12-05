@@ -355,6 +355,17 @@ functions:
     navigation: False
     toggle: True
 
+  EBSD Strain:
+    description: HR-EBSD strain against a reference area. Drag the purple rectangle onto a strain-free region; every pattern is fitted against the area's summed pattern over the whole screen, each at its own pattern center when the center follows the beam. With an EBSD orientation map on the scan, only the reference's grain is fitted.
+    icon: drawing/toolbars/icons/ebsd.svg
+    function: spyde.actions.ebsd_strain_action.ebsd_strain
+    signal_types: [EBSD]
+    plot_dim: [2]
+    toolbar_side: bottom
+    navigation: False
+    toggle: True
+    beta: True
+
   Vector Orientation Mapping:
     description: Orientation + strain mapping from diffraction vectors (sparse point-set fit). Live refine under the crosshair.
     icon: drawing/toolbars/icons/orientation_mapping.svg
