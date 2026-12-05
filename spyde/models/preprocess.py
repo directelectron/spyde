@@ -111,6 +111,21 @@ def estimate_disk_diameter(frame: np.ndarray, hp_sigma: float = 20.0) -> float:
                         + half_max_width(ac[:, cx] / peak, cy)))
 
 
+# A disk's radius (native px) when the frame gives no estimate: the NXCORR/DoG
+# kernel scale.
+DEFAULT_SPOT_RADIUS = 5.0
+
+
+def spot_radius_px(frame: np.ndarray, spot_radius: float | None,
+                   fallback: float = DEFAULT_SPOT_RADIUS) -> float:
+    """A disk's radius (native px): the user's Spot size, else half the
+    autocorrelation estimate the network scales by, else ``fallback``."""
+    if spot_radius:
+        return float(spot_radius)
+    diameter = estimate_disk_diameter(np.asarray(frame, np.float32))
+    return float(np.clip(0.5 * diameter, 2.0, 64.0)) if np.isfinite(diameter) else float(fallback)
+
+
 def scale_factor(frame: np.ndarray, target: float = CANONICAL_DIAMETER) -> float:
     """Resample factor so this frame's disks land at ~``target`` px (both
     directions, bounded by SCALE_CLIP)."""
