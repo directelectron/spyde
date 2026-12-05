@@ -30,7 +30,7 @@ test.afterAll(async () => {
 
 test.setTimeout(300_000)
 
-test('reference area, pattern-center crosses, run and commit', async () => {
+test('reference area, pattern-center crosses, and Run making the strain tree', async () => {
   const { page } = ctx
   await page.screenshot({ path: `${SHOTS}/01-loaded.png` })
 
@@ -56,13 +56,14 @@ test('reference area, pattern-center crosses, run and commit', async () => {
   await page.waitForTimeout(800)
   await page.screenshot({ path: `${SHOTS}/03-reference-3x3.png` })
 
+  // Run is the result, as Compute is in Find Vectors: one new window, the
+  // EBSD Strain tree, with every component as a chip once the fit is done.
   await page.getByTestId('ebsd-strain-run').click()
+  await waitForSubwindowCount(page, 4, 30_000)
   await expect(page.getByTestId('ebsd-strain-status'))
     .toContainText(/points fitted/i, { timeout: 240_000 })
-  await page.screenshot({ path: `${SHOTS}/04-run-finished.png` })
-
-  await page.getByTestId('ebsd_strain-commit').click()
-  await page.waitForTimeout(2000)
-  await page.screenshot({ path: `${SHOTS}/05-committed.png` })
+  await expect(page.getByTestId('ebsd_strain-commit')).toHaveCount(0)
+  await page.waitForTimeout(1500)
+  await page.screenshot({ path: `${SHOTS}/04-run-made-the-tree.png` })
   ctx.assertNoJsErrors()
 })

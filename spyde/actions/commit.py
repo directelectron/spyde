@@ -228,12 +228,53 @@ def commit_result_tree(session, *, title: str, primary, primary_label: str | Non
     Returns the tree.
     """
     import hyperspy.api as hs
+
+    primary = np.asarray(primary)
+    rgb = primary.ndim == 3
+    root_data = (np.zeros(primary.shape[:2], np.float32) if rgb
+                 else np.nan_to_num(primary.astype(np.float32)))
+    new_sig = hs.signals.Signal2D(root_data)
+    new_sig.metadata.General.title = title
+    copy_navigation_calibration(source_signal, new_sig)
+    tree = session._add_signal(new_sig)
+    _stamp_provenance(tree, new_sig, provenance)
+    for k, v in (attrs or {}).items():
+        setattr(tree, k, v)
+    finish_result_tree(session, tree, primary=primary, primary_label=primary_label or title,
+                       views=views, levels=levels, cmap=cmap, source_signal=source_signal,
+                       value_units=value_units, signed=signed)
+    if on_tree is not None:
+        try:
+            on_tree(tree)
+        except Exception as e:
+            log.debug("commit on_tree hook failed: %s", e)
+    if filling:
+        from spyde.actions.lifecycle import lock_tree
+        lock_tree(tree, filling)
+    return tree
+
+
+def finish_result_tree(session, tree, *, primary, primary_label: str | None = None,
+                       views: Sequence[tuple[str, Any]] = (),
+                       levels: tuple[float, float] | str | None = "auto_sym",
+                       cmap: str = "gray", source_signal=None, value_units=None,
+                       signed=None) -> None:
+    """Put a finished result into *tree*: the primary map into its root and
+    onto its plot, and each of *views* as a child node and a chip.
+
+    The second half of :func:`commit_result_tree`, also for a window opened
+    before its compute (:func:`open_result_tree`) that the result now fills.
+    The arguments mean what they mean there; the root must already have the
+    primary's shape."""
+    import hyperspy.api as hs
+
     from spyde.actions.views import emit_view_figure, register_views
 
     from spyde.actions._common import robust_map_limits
 
     primary = np.asarray(primary)
     rgb = primary.ndim == 3
+    title = tree.root.metadata.get_item("General.title", "")
     label = primary_label or title
     mats: list[tuple[str, np.ndarray]] = []
     if not rgb:
@@ -257,20 +298,15 @@ def commit_result_tree(session, *, title: str, primary, primary_label: str | Non
         view_levels = {lbl: shared for lbl, _ in mats}
         lock_primary = True
 
-    # The root signal carries the primary scalar map (so a saved committed tree
-    # holds real data); an RGB primary keeps a zeros root and is painted onto
-    # the plot only (hyperspy roots stay scalar).
-    root_data = np.zeros(primary.shape[:2], np.float32) if rgb else mats[0][1].copy()
-    new_sig = hs.signals.Signal2D(root_data)
-    new_sig.metadata.General.title = title
+    # The root carries the primary scalar map, so a saved result tree holds
+    # real data; an RGB primary keeps its zeros root and is painted onto the
+    # plot only (hyperspy roots stay scalar).
+    new_sig = tree.root
     copy_navigation_calibration(source_signal, new_sig)
     if not rgb:
+        new_sig.data[...] = mats[0][1]
         _stamp_quantity(new_sig, _quantity_for(label, value_units))
         _stamp_display(new_sig, colormap=cmap, symmetric=is_signed(label))
-    tree = session._add_signal(new_sig)
-    _stamp_provenance(tree, new_sig, provenance)
-    for k, v in (attrs or {}).items():
-        setattr(tree, k, v)
 
     # The views are ALSO committed as REAL child signal nodes — not just
     # chip-selectable display figures. A saved committed tree then carries every
@@ -326,13 +362,3 @@ def commit_result_tree(session, *, title: str, primary, primary_label: str | Non
                 emit_view_figure(wid, m, lbl, kind="2d", cmap=cmap,
                                  levels=view_levels.get(lbl), axes=axes,
                                  value_label=value_labels.get(lbl, ""))
-
-    if on_tree is not None:
-        try:
-            on_tree(tree)
-        except Exception as e:
-            log.debug("commit on_tree hook failed: %s", e)
-    if filling:
-        from spyde.actions.lifecycle import lock_tree
-        lock_tree(tree, filling)
-    return tree
