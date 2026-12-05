@@ -3,7 +3,7 @@
  * 64 x 64 scan of 2048 x 2048 frames (33 GB), opened and fitted lazily the way a
  * user does it: File → the MRC (a DE-Server movie, 4096 frames) → fold it into
  * a 64 x 64 EBSD scan at 25 nm in the console → the caret with the 11-2026
- * maps' geometry → Run → Commit.
+ * maps' geometry → Run, which makes the EBSD Strain tree.
  *
  * Skips when the dataset is not on this machine. SPYDE_SI_INDENT overrides
  * its path. Screenshots go to ebsd_strain_si_shots/.
@@ -82,13 +82,12 @@ test('the Si indent, fitted lazily against a 5x5 reference', async () => {
     .toContainText(/points fitted/i, { timeout: 35 * 60_000 })
   await page.screenshot({ path: `${SHOTS}/06-fitted.png` })
 
-  await page.getByTestId('ebsd_strain-commit').click()
   await page.waitForTimeout(4000)
-  await page.screenshot({ path: `${SHOTS}/07-committed-exx.png` })
+  await page.screenshot({ path: `${SHOTS}/07-strain-tree-exx.png` })
   for (const chip of ['εyy', 'εxy', 'rotation']) {
     await page.getByRole('button', { name: chip, exact: true }).first().click()
     await page.waitForTimeout(2500)
-    await page.screenshot({ path: `${SHOTS}/08-committed-${chip}.png` })
+    await page.screenshot({ path: `${SHOTS}/08-strain-tree-${chip}.png` })
   }
   ctx.assertNoJsErrors()
 })

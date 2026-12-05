@@ -50,7 +50,6 @@ _SPYDE_STAGED_HANDLERS: dict[str, str] = {
     "ebsd_strain_open":    "spyde.actions.ebsd_strain_action.ebsd_strain_open",
     "ebsd_strain_tune":    "spyde.actions.ebsd_strain_action.ebsd_strain_tune",
     "ebsd_strain_run":     "spyde.actions.ebsd_strain_action.ebsd_strain_run",
-    "ebsd_strain_commit":  "spyde.actions.ebsd_strain_action.ebsd_strain_commit",
     "ebsd_strain_close":   "spyde.actions.ebsd_strain_action.ebsd_strain_close",
     "fv_open":             "spyde.actions.find_vectors_action.fv_open",
     "fv_tune":             "spyde.actions.find_vectors_action.fv_tune",
