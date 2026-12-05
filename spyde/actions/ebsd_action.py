@@ -220,7 +220,7 @@ def _detector_shape(signal) -> tuple[int, int]:
 def _resolve_pc(signal, payload) -> tuple[float, float, float]:
     """The projection centre: explicit payload values win, else the one the
     scan records (:func:`spyde.actions.pattern_center.read`, which Plot Control
-    edits), else the stamp on synthetic data, else the default."""
+    edits), else the default."""
     from spyde.actions import pattern_center
 
     base = list(pattern_center.read(signal))

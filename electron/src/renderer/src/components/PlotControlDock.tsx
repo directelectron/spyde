@@ -181,10 +181,10 @@ function DetectorUnits({ toggle, onPick }:
 // An EBSD scan's pattern center as one more row of the axes table: X, Y, Z in
 // Bruker's shares of the screen, editable like an offset, and a toggle that
 // draws it on the pattern as a cross in the same purple.
-function PatternCenterRow({ pc, onEdit, onToggle }:
-  { pc: PatternCenter; onEdit: (field: string, value: string) => void
+function PatternCenterRow({ center, onEdit, onToggle }:
+  { center: PatternCenter; onEdit: (field: string, value: string) => void
     onToggle: (on: boolean) => void }) {
-  const fields = [['x', 'pc_x', pc.x], ['y', 'pc_y', pc.y], ['z', 'pc_z', pc.z]] as const
+  const fields = [['x', 'pc_x', center.x], ['y', 'pc_y', center.y], ['z', 'pc_z', center.z]] as const
   return (
     <tr data-testid="pc-row">
       <td style={styles.axRole} title="pattern center (shares of the screen)">PC</td>
@@ -193,15 +193,16 @@ function PatternCenterRow({ pc, onEdit, onToggle }:
           <span style={styles.pcCell}>
             <span style={styles.pcLabel}>{label.toUpperCase()}</span>
             <EditableCell testid={`pc-${label}`} value={String(value)}
-              display={value.toFixed(3)} editable onCommit={(v) => onEdit(field, v)} />
+              display={Number.isFinite(value) ? value.toFixed(3) : '—'} editable
+              onCommit={(v) => onEdit(field, v)} />
           </span>
         </td>
       ))}
       <td style={styles.axTd}>
-        <button data-testid="pc-show" data-on={pc.shown ? 'true' : 'false'}
-          aria-pressed={pc.shown} title="Show the pattern center on the pattern"
-          onClick={() => onToggle(!pc.shown)}
-          style={pc.shown ? styles.pcShowOn : styles.pcShow}>show</button>
+        <button data-testid="pc-show" data-on={center.shown ? 'true' : 'false'}
+          aria-pressed={center.shown} title="Show the pattern center on the pattern"
+          onClick={() => onToggle(!center.shown)}
+          style={center.shown ? styles.pcShowOn : styles.pcShow}>show</button>
       </td>
     </tr>
   )
@@ -303,7 +304,7 @@ function AxesTable({ axes, onEdit, offsetPick, onToggleOffsetPick,
             </tr>
           ))}
           {patternCenter && (
-            <PatternCenterRow pc={patternCenter} onEdit={onPatternCenterEdit}
+            <PatternCenterRow center={patternCenter} onEdit={onPatternCenterEdit}
               onToggle={onTogglePatternCenter} />
           )}
         </tbody>

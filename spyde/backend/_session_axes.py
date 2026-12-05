@@ -206,13 +206,18 @@ class AxesEditorMixin:
         field = payload.get("field")
         if tree is None or field not in ("pc_x", "pc_y", "pc_z"):
             return
+        from spyde.actions import pattern_center
+        from spyde.drawing.overlays import refresh_overlays_for
+
         try:
             value = float(payload.get("value"))
         except (TypeError, ValueError):
             return  # ignore non-numeric input mid-typing
-        from spyde.actions import pattern_center
-        from spyde.drawing.overlays import refresh_overlays_for
-
+        if not pattern_center.valid(field, value):
+            ipc.emit_error("The pattern center must be a finite number, and its "
+                       "distance (z) above zero")
+            self._emit_axes(tree)  # put the recorded value back in the row
+            return
         pattern_center.write_tree(tree, {field: value})
         refresh_overlays_for(tree)
         self._emit_axes(tree)

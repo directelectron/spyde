@@ -27,6 +27,12 @@ class TestReading:
         assert pattern_center.has_pattern_center(_scan())
         assert not pattern_center.has_pattern_center(hs.signals.Signal2D(np.zeros((2, 8, 8))))
 
+    def test_an_sem_image_is_not_an_ebsd_scan(self):
+        import hyperspy.api as hs
+        image = hs.signals.Signal2D(np.zeros((8, 8)))
+        image.metadata.set_item("Acquisition_instrument.SEM.beam_energy", 20.0)
+        assert not pattern_center.has_pattern_center(image)
+
     def test_indexing_reads_the_recorded_center(self):
         from spyde.actions.ebsd_action import _resolve_pc
         scan = _scan()
@@ -133,3 +139,30 @@ class TestDock:
         assert hidden[-1]["pattern_center"]["shown"] is False
         assert tree._pattern_center_overlay is None
         assert node not in list(tree.walk())
+
+    @pytest.mark.parametrize("field, value", [("pc_y", "nan"), ("pc_x", "inf"),
+                                              ("pc_z", "0"), ("pc_z", "-0.4")])
+    def test_a_value_indexing_cannot_use_is_refused(self, session, field, value):
+        import de_shell.ipc as ipc_mod
+        plot = _signal_plot(session)
+        before = pattern_center.read(plot.signal_tree.root)
+        errors, original = [], ipc_mod.emit_error
+        ipc_mod.emit_error = errors.append
+        try:
+            rows = _capture(lambda: session._set_pattern_center(
+                plot, {"field": field, "value": value}))
+        finally:
+            ipc_mod.emit_error = original
+        assert errors
+        for node in plot.signal_tree.walk():
+            assert pattern_center.read(node.signal) == pytest.approx(before)
+        # The row is sent again, so the dock shows the recorded value.
+        assert rows[-1]["pattern_center"]["z"] == pytest.approx(before[2])
+
+    def test_the_cross_counts_as_shown_only_on_the_node_it_is_drawn_on(self, session):
+        plot = _signal_plot(session)
+        tree = plot.signal_tree
+        session._show_pattern_center(plot, {"on": True})
+        assert pattern_center.shown(tree, tree.root)
+        binned = tree.root.rebin(scale=(1, 1, 2, 2))
+        assert not pattern_center.shown(tree, binned)

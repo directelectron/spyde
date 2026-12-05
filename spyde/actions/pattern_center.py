@@ -30,13 +30,12 @@ OVERLAY_NAME = "pattern_center"
 
 
 def has_pattern_center(signal) -> bool:
-    """True for a scan of 2-D patterns that de-ebsd reads as EBSD (SEM)."""
-    from de_ebsd.pipeline.ebsd.microscope import microscope_of
-
+    """True for an EBSD scan: 2-D patterns of the EBSD signal type, the type
+    the EBSD actions are offered on. Any SEM image carries SEM metadata, so
+    the microscope alone does not make a signal one."""
     try:
-        if signal.axes_manager.signal_dimension != 2:
-            return False
-        return microscope_of(signal) == "SEM"
+        return (signal.axes_manager.signal_dimension == 2
+                and getattr(signal, "_signal_type", "") == "EBSD")
     except Exception as e:
         log.debug("pattern-center check failed: %s", e)
         return False
@@ -50,6 +49,12 @@ def read(signal) -> tuple[float, float, float]:
     values = read_setup(signal).values
     defaults = {field.key: field.default for field in SETUP_FIELDS["SEM"]}
     return tuple(float(values.get(key, defaults[key])) for key in FIELDS)
+
+
+def valid(field: str, value: float) -> bool:
+    """A value indexing can use: finite, and for ``pc_z``, the screen's
+    distance, above zero."""
+    return bool(np.isfinite(value)) and (field != "pc_z" or value > 0)
 
 
 def write(signal, values: dict) -> None:
@@ -100,8 +105,11 @@ def cross(pc_x: float, pc_y: float, frame_shape) -> np.ndarray:
     return np.array([[[x - arm, y], [x + arm, y]], [[x, y - arm], [x, y + arm]]], np.float32)
 
 
-def shown(tree) -> bool:
-    return getattr(tree, "_pattern_center_overlay", None) is not None
+def shown(tree, signal) -> bool:
+    """True when the cross is drawn on *signal*: one drawn on another node of
+    the tree is not on screen once the window shows this one."""
+    return (getattr(tree, "_pattern_center_overlay", None) is not None
+            and getattr(tree, "_pattern_center_signal", None) is signal)
 
 
 def show(tree, signal, on: bool) -> None:
@@ -117,6 +125,7 @@ def show(tree, signal, on: bool) -> None:
         except Exception as e:
             log.debug("removing the pattern-center cross failed: %s", e)
         tree._pattern_center_overlay = None
+        tree._pattern_center_signal = None
     if not on or not has_pattern_center(signal):
         return
     frame_shape = tuple(int(axis.size) for axis in signal.axes_manager.signal_axes)[::-1]
@@ -129,3 +138,4 @@ def show(tree, signal, on: bool) -> None:
         signal, center_cross, name=OVERLAY_NAME, source=False,
         groups={"center": ("lines", {"edgecolors": COLOR, "linewidths": 1.5})},
         iterating={"position": NavigationPosition()})
+    tree._pattern_center_signal = signal

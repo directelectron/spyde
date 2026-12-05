@@ -85,7 +85,7 @@ def build_pattern_center(signal_tree: "BaseSignalTree") -> dict | None:
     except Exception as e:
         log.debug("reading the pattern center failed: %s", e)
         return None
-    return {"x": x, "y": y, "z": z, "shown": pattern_center.shown(signal_tree)}
+    return {"x": x, "y": y, "z": z, "shown": pattern_center.shown(signal_tree, signal)}
 
 
 def build_units_toggle(signal_tree: "BaseSignalTree") -> dict | None:
