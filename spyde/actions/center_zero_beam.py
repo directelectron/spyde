@@ -68,6 +68,8 @@ _CROSS_COLOR = "#ffcc00"
 # On a vectors window only positions whose beam candidate is this many times
 # brighter than every other disk place the beam (vectors_center.beam_standout):
 # elsewhere the candidate may be a Bragg disk, and those positions take the plane.
+# Where it stands out almost nowhere (precession data, ~1.3; a hidden beam, ~1.0)
+# the brightest vector in the box places it everywhere, as asked.
 _MIN_STANDOUT = 1.5
 _REGION_COLOR = "#ffcc00"    # the half_square_width centering window outline
 _FOUND_COLOR = "#a6e3a1"     # the found beam-centre marker
@@ -273,7 +275,8 @@ def _run_on_vectors(session, src, tree, signal, vectors, half_width_px: int,
     units) skips the search and moves every vector by it.
     """
     from spyde.actions.vectors_center import (
-        center_on_beam, detector_center, shifted_vectors, with_origin_at,
+        center_on_beam, detector_center, shifted_vectors, stands_out_at_enough,
+        with_origin_at,
     )
 
     # The vectors are in the units they were found in, which the window's
@@ -291,9 +294,15 @@ def _run_on_vectors(session, src, tree, signal, vectors, half_width_px: int,
                                          detector_center(sig_ax), sig_ax)
                 found = None
             else:
+                standing_out = True
                 centred, shift, found = center_on_beam(
                     vectors, sig_ax, half_width_px, plane=plane,
                     corner_fraction=corner_fraction, min_standout=_MIN_STANDOUT)
+                if centred is None or not stands_out_at_enough(found, (ny, nx)):
+                    standing_out = False
+                    centred, shift, found = center_on_beam(
+                        vectors, sig_ax, half_width_px, plane=plane,
+                        corner_fraction=corner_fraction)
                 if centred is None:
                     emit_error("Center Zero Beam: no vector inside the box at "
                                "any position — widen the box")
@@ -316,8 +325,10 @@ def _run_on_vectors(session, src, tree, signal, vectors, half_width_px: int,
             mean = np.nanmean(shift, axis=(0, 1))
             emit_status(f"Zero beam centered on the vectors (mean shift "
                         f"{mean[0]:+.3g}, {mean[1]:+.3g} {_clean_units(sig_ax[0].units)}"
-                        + (f", beam found at {found}/{ny * nx} positions)"
-                           if found is not None else ")"))
+                        + (")" if found is None
+                           else f", beam found at {found}/{ny * nx} positions)" if standing_out
+                           else f"; it stands out almost nowhere, so the brightest vector "
+                                f"in the box placed it at {found}/{ny * nx} positions)"))
             emit({"type": "czb_done", "window_id": getattr(src, "window_id", None),
                   "mode": "auto" if constant_shift is None else "manual"})
         except Exception as e:

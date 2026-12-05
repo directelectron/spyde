@@ -90,6 +90,20 @@ class TestCentringTheVectors:
 
 class TestTheCaretOnAVectorsWindow:
     def test_run_makes_a_centred_vectors_tree(self):
+        self._run_centres_the_beam(beam_intensity=100.0)
+
+    def test_a_beam_that_barely_stands_out_is_still_centred(self, monkeypatch):
+        """Precession data: the beam is only ~1.25x the next disk, so it
+        stands out nowhere. The tool still centers it on the brightest vector
+        in the box, as it did before the standout rule, and says so."""
+        from spyde.actions import center_zero_beam
+        statuses = []
+        monkeypatch.setattr(center_zero_beam, "emit_status", statuses.append)
+        self._run_centres_the_beam(beam_intensity=25.0)
+        assert any("stands out almost nowhere" in status for status in statuses)
+
+    @staticmethod
+    def _run_centres_the_beam(beam_intensity):
         from spyde.tests.migrated.conftest import _settle, close_session, make_session
         from spyde.tests.migrated._async import wait_until
         from spyde.actions.center_zero_beam import czb_run
@@ -97,6 +111,8 @@ class TestTheCaretOnAVectorsWindow:
         session = make_session()
         try:
             vecs, truth = _vectors()
+            vecs.flat_buffer[vecs.flat_buffer[:, COL_INTENSITY] == 100.0,
+                             COL_INTENSITY] = beam_intensity
             # Axis records so the vectors tree can calibrate its window: 64 px
             # at 0.5 per px, centred — the units the vectors were made in.
             import types
@@ -224,6 +240,22 @@ class TestFindVectorsCentersOnTheBeam:
         vecs = self._rebuild(vecs, twice[order])
         result, note = _auto_center(None, vecs, dict(DEFAULTS))
         assert result is not vecs and note.startswith("Zero beam centered")
+
+    def test_a_scan_of_two_positions_is_centred(self):
+        """A scan smaller than three positions centers when the beam stands
+        out at every one of them."""
+        import types
+        from spyde.actions.find_vectors_action import DEFAULTS, _auto_center
+        from spyde.actions.vectors_center import stands_out_at_enough
+        vecs, _truth = _vectors(ny=1, nx=2)
+        vecs.flat_buffer[:, COL_KX] += 16.0
+        vecs.flat_buffer[:, COL_KY] += 16.0
+        vecs.sig_axes = [types.SimpleNamespace(scale=0.5, offset=0.0, units="1/nm",
+                                               name=n, size=64) for n in ("kx", "ky")]
+        result, note = _auto_center(None, vecs, dict(DEFAULTS))
+        assert result is not vecs and note.startswith("Zero beam centered")
+        assert not stands_out_at_enough(1, (1, 2))
+        assert not stands_out_at_enough(2, (100, 100))
 
     @staticmethod
     def _rebuild(vecs, rows):

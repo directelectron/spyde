@@ -79,9 +79,6 @@ _AUTO_CENTER_HALF_WIDTH = 0.25
 # measures ~1.0–1.1. Precession data, where the beam is only slightly the
 # brightest (~1.3 on zrnb_precipitate), falls below this too.
 _AUTO_CENTER_MIN_STANDOUT = 1.5
-# A plane through a handful of positions extrapolates badly across the scan,
-# so centering needs this share of the positions to stand out.
-_AUTO_CENTER_MIN_SHARE = 0.01
 
 # Per-method threshold default applied when the user switches method without
 # having explicitly set a threshold for it.
@@ -528,7 +525,7 @@ def _auto_center(signal, vecs, p: dict):
         return vecs, ("Vectors left uncentered: the beam stop hides the zero beam "
                       "— use Center Zero Beam to place it by hand")
 
-    from spyde.actions.vectors_center import center_on_beam
+    from spyde.actions.vectors_center import center_on_beam, stands_out_at_enough
     sig_axes = list(getattr(vecs, "sig_axes", None) or signal.axes_manager.signal_axes)
     half_width_px = int(max(int(axis.size) for axis in sig_axes[:2])
                         * _AUTO_CENTER_HALF_WIDTH)
@@ -540,7 +537,7 @@ def _auto_center(signal, vecs, p: dict):
     except Exception as e:
         log.exception("centering the found vectors failed")
         return vecs, f"Vectors left uncentered: {e}"
-    if centered is None or found < max(3, _AUTO_CENTER_MIN_SHARE * ny * nx):
+    if centered is None or not stands_out_at_enough(found, (ny, nx)):
         return vecs, ("Vectors left uncentered: the zero beam stands out at too few "
                       "positions (a beam stop?) — use Center Zero Beam to place it "
                       "by hand")

@@ -247,7 +247,8 @@ def _blurred_centre_frame(window, centre, sigma: float,
     while len(centre) > 2:
         window = window[centre[0]]
         centre = centre[1:]
-    if scan_average and window.ndim > 2:
+    # The average is over a scan's two axes; a line of patterns has one.
+    if scan_average and len(centre) == 2 and window.ndim > 2:
         from spyde.actions.find_vectors.chunk import average_scan_neighbors
         window = average_scan_neighbors(window, len(centre))
     if sigma > 0 and window.ndim > 2:

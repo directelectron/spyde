@@ -238,6 +238,19 @@ def detector_center(sig_axes):
                  for axis in sig_axes[:2])
 
 
+#: A plane through a handful of positions extrapolates badly across the scan,
+#: so a beam that stands out places the plane only where it does at this share
+#: of the positions (and at no fewer than three, or every one of a smaller
+#: scan).
+MIN_STANDOUT_SHARE = 0.01
+
+
+def stands_out_at_enough(found: int, nav_shape) -> bool:
+    """True when *found* positions are enough to place the plane through."""
+    positions = int(np.prod(nav_shape))
+    return found >= max(min(3, positions), MIN_STANDOUT_SHARE * positions)
+
+
 def center_on_beam(vecs, sig_axes, half_width_px: int = 0, plane: bool = True,
                    corner_fraction: float | None = None,
                    min_standout: float | None = None):

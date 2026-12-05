@@ -130,3 +130,12 @@ class TestTuningWidensThePreview:
             fv_close(session, plot, {})
         finally:
             close_session(session)
+
+
+class TestALineOfPatterns:
+    def test_the_preview_shows_the_frame_unaveraged(self):
+        """The average is over a scan's two axes: on a line of patterns the
+        preview shows the frame itself rather than failing."""
+        window = _scan((5, 6, 7))
+        frame = _blurred_centre_frame(window, (2,), 0.0, scan_average=True)
+        np.testing.assert_array_equal(frame, window[2])
