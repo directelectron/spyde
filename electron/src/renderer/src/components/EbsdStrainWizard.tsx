@@ -17,12 +17,14 @@
  *   Fit size       — the patterns are binned to at most this many rows.
  *   Grain tol.     — with an EBSD orientation map, only points this close to
  *                    the reference's orientation are fitted.
- *   Run / Commit   — fit the scan (`ebsd_strain_run`), then keep the maps as a
- *                    new tree (`ebsd_strain_commit`).
+ *   Run            — fit the scan (`ebsd_strain_run`) into a new EBSD Strain
+ *                    tree, like Find Vectors' Compute: its εxx map fills in
+ *                    as the fit goes and the other components arrive at the
+ *                    end. There is no live preview and nothing to commit.
  */
 import React from 'react'
 import { WizardShell, Field, NumInput, Slider, Select, Check, Info, S } from './WizardShell'
-import { useWizardLifecycle, useDebouncedAction, useWizardEvent, CommitButton } from './wizardHooks'
+import { useWizardLifecycle, useDebouncedAction, useWizardEvent } from './wizardHooks'
 
 interface Props {
   caretPos: React.CSSProperties
@@ -87,7 +89,7 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   const setField = (key: string) => live((v: number) => setGeometry((g) => ({ ...g, [key]: v })))
 
   useWizardEvent('spyde:ebsd_strain_done', windowId, (d) => {
-    setStatus(`${Number(d.fitted)} points fitted — Commit keeps the maps.`)
+    setStatus(`${Number(d.fitted)} points fitted — the maps are in the new EBSD Strain tree.`)
   })
 
   const run = () => {
@@ -137,8 +139,6 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
             onChange={live(setGrainDeg)} fmt={(v: number) => `${v.toFixed(1)}°`} />
         </Field>
         <button data-testid="ebsd-strain-run" style={S.primary} onClick={run}>Run</button>
-        <CommitButton wizardKey="ebsd_strain" windowId={windowId} sendAction={sendAction}
-          onCommit={() => setStatus('Committed — new EBSD Strain tree.')} />
       </div>
     </WizardShell>
   )

@@ -17,6 +17,7 @@ import pytest
 from spyde.actions import ebsd_strain_action as action
 from spyde.actions import ebsd_strain_compute as compute
 from spyde.actions.ebsd_strain_compute import Geometry, StrainMaps, center_plane, strain_graph
+from spyde.actions.lifecycle import tree_lock
 from spyde.data import ebsd_patterns
 from spyde.tests.migrated.conftest import _settle, close_session, make_session
 
@@ -208,10 +209,10 @@ class TestTheCaret:
         assert getattr(plot.signal_tree, "_ebsd_strain", None) is None
         assert errors and "CUDA" in errors[0]
 
-    def test_run_fills_a_window_and_commit_keeps_every_component(self, ebsd_session, monkeypatch):
+    def test_run_makes_one_tree_with_every_component(self, ebsd_session, monkeypatch):
         """Through the lazy pipeline with the reference faked (its strain is
-        each pattern's first pixel): the εxx window fills and unlocks, and
-        Commit makes a tree with each component as a view."""
+        each pattern's first pixel): Run opens one EBSD Strain tree, which
+        ends unlocked with εxx as its root and the other components as nodes."""
         plot = _pattern_plot(ebsd_session)
         action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         wizard = plot.signal_tree._ebsd_strain
@@ -225,15 +226,19 @@ class TestTheCaret:
         monkeypatch.setattr(compute, "build_reference", build_reference)
         trees_before = len(ebsd_session.signal_trees)
         action.ebsd_strain_run(ebsd_session, plot, {})
-        assert _wait(lambda: wizard.maps is not None and np.isfinite(wizard.maps.score).all())
-        assert len(seen["points"]) == 25 and seen["total"].shape == (40, 40)
         result = wizard.result_tree
-        assert _wait(lambda: not getattr(result, "_locked", None))
-        committed = wizard.commit()
-        assert committed is not None
-        assert len(ebsd_session.signal_trees) == trees_before + 2
+        # εxx at the root, then five more components, ε effective, the rotation
+        # and the score.
+        assert _wait(lambda: len(list(result.walk())) == 9)
+        assert tree_lock(result) is None
+        assert len(seen["points"]) == 25 and seen["total"].shape == (40, 40)
+        assert len(ebsd_session.signal_trees) == trees_before + 1
         first_pixels = np.asarray(plot.signal_tree.root.data, np.float32)[..., 0, 0]
-        np.testing.assert_allclose(np.asarray(committed.root.data), first_pixels * 100.0)
+        np.testing.assert_allclose(np.asarray(result.root.data), first_pixels * 100.0)
+        titles = {node.signal.metadata.General.title for node in result.walk()}
+        assert {f"{result.root.metadata.General.title} {label}"
+                for label in ("εyy", "εxy", "rotation", "score")} <= titles
+        assert not hasattr(action, "ebsd_strain_commit")
 
     def test_close_takes_the_reference_and_crosses_away(self, ebsd_session):
         plot = _pattern_plot(ebsd_session)

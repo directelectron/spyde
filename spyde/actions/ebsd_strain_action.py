@@ -10,8 +10,10 @@ The caret's stages, prefix ``ebsd_strain``:
             the pattern-center drift when it is on
     run     sum the area's frames into a reference (de-ebsd's
             ``StrainReference``) and fit every point against it on a worker,
-            filling the εxx map as it goes
-    commit  the components as a new Strain tree
+            in a new EBSD Strain tree whose εxx map fills in as the chunks
+            land; once the fit is done the tree gets every component. Like
+            Find Vectors, a run is the result: there is no live preview to
+            commit, and each run opens its own tree.
 
 The compute is :mod:`spyde.actions.ebsd_strain_compute`. Without an EBSD
 orientation map on the tree every point is fitted unseeded, which holds a
@@ -88,7 +90,6 @@ class EbsdStrainWizard(WizardController):
         self.reference_selector = None
         self.reference_plot = None
         self.overlays: list = []
-        self.maps = None                   # StrainMaps once a run has filled it
         self.result_tree = None
         self._stopped = None
 
@@ -250,7 +251,7 @@ class EbsdStrainWizard(WizardController):
     def run(self) -> None:
         """Build the reference and fit the scan, on a worker; the εxx map
         fills in as it goes."""
-        from spyde.actions.lifecycle import run_on_worker
+        from spyde.actions.lifecycle import run_on_worker, unlock_tree
 
         self._cancel()
         stopped = [False]
@@ -267,7 +268,6 @@ class EbsdStrainWizard(WizardController):
         def work():
             from spyde.actions import ebsd_strain_compute as compute
             from spyde.actions.ebsd_action import _compute_nav_chunks, _lazy_scan
-            from spyde.actions.lifecycle import unlock_tree
 
             # The scan as EBSD indexing reads it: lazy, chunked over the scan,
             # whole patterns; a chunk of patterns in memory at a time.
@@ -284,7 +284,6 @@ class EbsdStrainWizard(WizardController):
                     phase=0 if rotations is not None else None,
                     most=int(params["fit_side"]))
                 maps = compute.StrainMaps.empty(self.nav_shape)
-                self.maps = maps
 
                 def landed(chunk, nav_slice):
                     maps.place(chunk, nav_slice)
@@ -296,14 +295,16 @@ class EbsdStrainWizard(WizardController):
                 _compute_nav_chunks(graph, stopped, on_chunk=landed, label="fitting strain")
                 return maps
             finally:
-                unlock_tree(result_tree)
                 if hasattr(self.tree, "unregister_cancel"):
                     self.tree.unregister_cancel(flag=stopped)
 
         def done(maps):
+            # The tree refuses new nodes while it is locked, so it is unlocked
+            # before the components are added to it.
+            unlock_tree(result_tree)
             if not self.still(generation) or stopped[0]:
                 return
-            self._paint(result_tree, maps)
+            self._finish(result_tree, maps)
             fitted = int(np.isfinite(maps.score).sum())
             emit_status(f"EBSD strain: {fitted} of {maps.score.size} points fitted "
                         f"(mean score {np.nanmean(maps.score):.3f})")
@@ -311,19 +312,26 @@ class EbsdStrainWizard(WizardController):
                   "fitted": fitted})
 
         def failed(error):
+            unlock_tree(result_tree)
             emit_error(f"EBSD strain failed: {error}")
 
         run_on_worker(self.session, work, name="ebsd-strain-run", on_done=done,
                       on_error=failed)
 
     def _open_result_window(self):
-        from spyde.actions.commit import open_result_tree
+        """The run's EBSD Strain tree, opened before the fit with a blank εxx
+        map on the scan's calibration, locked until the fit is done."""
+        import hyperspy.api as hs
+        from spyde.actions.commit import copy_navigation_calibration, open_result_tree
 
         base = self.signal.metadata.get_item("General.title", "EBSD")
+        blank = hs.signals.Signal2D(np.zeros(self.nav_shape, np.float32))
+        copy_navigation_calibration(self.signal, blank)
         self.result_tree = open_result_tree(
-            self.session, title=f"{base} — EBSD strain εxx",
-            data=np.zeros(self.nav_shape, np.float32),
-            provenance={"action": "EBSD Strain", "source_title": base},
+            self.session, title=f"{base} — EBSD Strain", signal=blank,
+            provenance={"action": "EBSD Strain", "source_title": base,
+                        "reference_points": self.reference_points().tolist(),
+                        "params": dict(self.params)},
             filling="EBSD Strain")
         return self.result_tree
 
@@ -352,14 +360,12 @@ class EbsdStrainWizard(WizardController):
                 self.tree.unregister_cancel(flag=self._stopped)
             self._stopped = None
 
-    # ── commit and teardown ──
-    def commit(self):
-        if self.maps is None or self.session is None:
-            emit_error("EBSD strain: run it before committing")
-            return None
-        from spyde.actions.commit import commit_result_tree
+    def _finish(self, result_tree, maps) -> None:
+        """Every component into the run's tree: εxx as its root, the others,
+        the rotation and the score as nodes and chips."""
+        from spyde.actions.commit import finish_result_tree
 
-        maps = self.maps.maps()
+        maps = maps.maps()
         labels = {name: f"ε{name}" for name in ("xx", "yy", "zz", "xy", "xz", "yz")}
         views = [(labels[name], maps[name] * 100.0) for name in labels if name != "xx"]
         views += [("ε effective", maps["effective"] * 100.0),
@@ -367,15 +373,12 @@ class EbsdStrainWizard(WizardController):
         units = {label: f"{label} ({STRAIN_UNITS})" for label in labels.values()}
         units.update({"ε effective": f"ε effective ({STRAIN_UNITS})",
                       "rotation": "rotation (°)", "score": "score"})
-        return commit_result_tree(
-            self.session, title="EBSD Strain", primary=maps["xx"] * 100.0,
-            primary_label="εxx", views=views, levels=None,
-            signed=set(labels.values()), cmap="RdBu_r",
-            source_signal=self.signal, value_units=units,
-            provenance={"action": "EBSD Strain",
-                        "reference_points": self.reference_points().tolist(),
-                        "params": dict(self.params)})
+        finish_result_tree(
+            self.session, result_tree, primary=maps["xx"] * 100.0, primary_label="εxx",
+            views=views, levels=None, signed=set(labels.values()), cmap="RdBu_r",
+            source_signal=self.signal, value_units=units)
 
+    # ── teardown ──
     def remove(self) -> None:
         if self._closed:
             return
@@ -477,14 +480,6 @@ def ebsd_strain_run(session, plot, payload) -> None:
         return
     ebsd_strain_tune(session, plot, payload)
     wizard.run()
-
-
-def ebsd_strain_commit(session, plot, payload) -> None:
-    _, _, wizard = _wizard(session, plot)
-    if wizard is None:
-        emit_error("EBSD Strain: nothing to commit")
-        return
-    wizard.commit()
 
 
 def ebsd_strain_close(session, plot, payload=None) -> None:
