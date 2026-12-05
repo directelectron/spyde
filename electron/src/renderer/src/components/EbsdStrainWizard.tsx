@@ -23,7 +23,7 @@
  *                    end. There is no live preview and nothing to commit.
  */
 import React from 'react'
-import { WizardShell, Field, NumInput, Slider, Select, Check, Info, S } from './WizardShell'
+import { WizardShell, NumInput, Slider, Select, Toggle, Info, S } from './WizardShell'
 import { useWizardLifecycle, useDebouncedAction, useWizardEvent } from './wizardHooks'
 
 interface Props {
@@ -47,6 +47,9 @@ const FIT_SIDES = [
   { value: '512', label: '512 px' },
   { value: '1024', label: '1024 px' },
 ] as const
+
+/** One line of the caret: a label and its controls side by side. */
+const ROW: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 4 }
 
 export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Props) {
   const [referenceSize, setReferenceSize] = React.useState(DEFAULTS.reference_size)
@@ -98,46 +101,51 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   }
 
   return (
-    <WizardShell testid="ebsd-strain-wizard" title="EBSD Strain" posStyle={caretPos}
+    <WizardShell testid="ebsd-strain-wizard" title="EBSD Strain" posStyle={caretPos} width={260}
       onClose={onClose} closeTestid="ebsd-strain-close" status={status}
       statusTestid="ebsd-strain-status">
       <div style={S.page}>
-        <Field label="Reference area">
-          <Slider testid="ebsd-strain-reference-size" value={referenceSize} min={1} max={16} step={1}
-            onChange={live(setReferenceSize)} fmt={(v: number) => `${v} × ${v}`} />
-        </Field>
-        <Field label="Pattern center">
-          <div style={{ display: 'flex', gap: 4 }}>
-            {(['pc_x', 'pc_y', 'pc_z'] as const).map((key) => (
-              <NumInput key={key} testid={`ebsd-strain-${key.replace('_', '-')}`} width={72}
-                value={geometry[key] ?? null} step="0.001" onChange={setField(key)} />
-            ))}
+        <div style={ROW}>
+          <span style={S.lbl}>Reference</span>
+          <div style={{ flex: 1 }}>
+            <Slider testid="ebsd-strain-reference-size" value={referenceSize} min={1} max={16} step={1}
+              onChange={live(setReferenceSize)} fmt={(v: number) => `${v} × ${v}`} />
           </div>
-        </Field>
-        <Field label="Sample tilt">
-          <NumInput testid="ebsd-strain-sample-tilt" value={geometry.sample_tilt ?? null} step="0.5"
-            onChange={setField('sample_tilt')} suffix="°" />
-        </Field>
-        <Check testid="ebsd-strain-fixed-pattern" checked={fixedPattern}
-          onChange={live(setFixedPattern)} label="Divide out the camera's fixed pattern" />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Check testid="ebsd-strain-center-drift" checked={centerDrift}
-            onChange={live(setCenterDrift)} label="Pattern center follows the beam" />
-          <Info testid="ebsd-strain-center-info"
-            text="The purple cross is the pattern center each pattern is fitted at. With this on it moves with the beam as the geometry predicts, the way Autopilot moves it. That needs the screen's pixel pitch and a calibrated scan step." />
         </div>
-        <Field label="Screen pixel">
-          <NumInput testid="ebsd-strain-screen-pixel" value={screenPixel} step="0.5" min={0}
-            onChange={live(setScreenPixel)} suffix="µm" />
-        </Field>
-        <Field label="Fit size">
+        <div style={ROW}>
+          <span style={S.lbl}>PC</span>
+          {(['pc_x', 'pc_y', 'pc_z'] as const).map((key) => (
+            <NumInput key={key} testid={`ebsd-strain-${key.replace('_', '-')}`} width={64}
+              value={geometry[key] ?? null} step="0.001" onChange={setField(key)} />
+          ))}
+        </div>
+        <div style={ROW}>
+          <span style={S.lbl}>Tilt</span>
+          <NumInput testid="ebsd-strain-sample-tilt" width={44} value={geometry.sample_tilt ?? null}
+            step="0.5" onChange={setField('sample_tilt')} suffix="°" />
+          <span style={{ ...S.lbl, marginLeft: 'auto' }}>Fit</span>
           <Select testid="ebsd-strain-fit-side" value={String(fitSide) as '256' | '512' | '1024'}
             options={FIT_SIDES} onChange={live((v: string) => setFitSide(Number(v)))} />
-        </Field>
-        <Field label="Grain tolerance">
-          <Slider testid="ebsd-strain-grain" value={grainDeg} min={0.1} max={5} step={0.1}
-            onChange={live(setGrainDeg)} fmt={(v: number) => `${v.toFixed(1)}°`} />
-        </Field>
+        </div>
+        <div style={ROW}>
+          <Toggle testid="ebsd-strain-fixed-pattern" checked={fixedPattern}
+            onChange={live(setFixedPattern)} label="Fixed pattern"
+            title="Divide out the camera's fixed pixel pattern, estimated from frames across the scan." />
+          <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Toggle testid="ebsd-strain-center-drift" checked={centerDrift}
+              onChange={live(setCenterDrift)} label="PC follows beam" />
+            <Info testid="ebsd-strain-center-info"
+              text="The purple cross is the pattern center each pattern is fitted at. With this on it moves with the beam as the geometry predicts, the way Autopilot moves it. That needs the screen's pixel pitch and a calibrated scan step." />
+          </span>
+        </div>
+        <div style={ROW}>
+          <span style={S.lbl}>Screen px</span>
+          <NumInput testid="ebsd-strain-screen-pixel" width={44} value={screenPixel} step="0.5" min={0}
+            onChange={live(setScreenPixel)} suffix="µm" />
+          <span style={{ ...S.lbl, marginLeft: 'auto' }}>Grain ±</span>
+          <NumInput testid="ebsd-strain-grain" width={48} value={grainDeg} step="0.1" min={0.1} max={5}
+            onChange={live(setGrainDeg)} suffix="°" />
+        </div>
         <button data-testid="ebsd-strain-run" style={S.primary} onClick={run}>Run</button>
       </div>
     </WizardShell>
