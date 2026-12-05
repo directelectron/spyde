@@ -167,7 +167,7 @@ class TestBuildDictionary:
         _s, _p, _t, wiz = _build(ebsd_session, background="dynamic",
                                  background_sigma=6.0)
         assert wiz.sim_sigma == 6.0
-        from spyde.ebsd.bands import simulate_patterns
+        from de_ebsd.pipeline.ebsd.bands import simulate_patterns
         # A raw simulated pattern carries a big DC term; the dictionary entry
         # for the same orientation has been high-passed and no longer does.
         raw = simulate_patterns(wiz.euler[0], wiz.reflectors,
@@ -433,7 +433,7 @@ class TestNeverMaterialisesTheScan:
         """
         import dask.array as da
         from spyde.actions.ebsd_action import _adp_graph
-        from spyde.ebsd import average_dot_product_map
+        from de_ebsd.pipeline.ebsd import average_dot_product_map
 
         s = ebsd_patterns(nav=(8, 8), detector=self.DET)
         raw = np.asarray(s.data, np.float32)

@@ -23,7 +23,7 @@ colouring, the 3-D IPF explorer, the point selector and the direction toggle
 built for 4D-STEM all work here untouched. That reuse is the reason the
 display half of this module is small.
 
-The compute lives in :mod:`spyde.ebsd` (dictionary indexing, refinement,
+The compute lives in :mod:`de_ebsd.pipeline.ebsd` (dictionary indexing, refinement,
 preprocessing, band geometry); this module is only the interactive wiring.
 """
 from __future__ import annotations
@@ -146,7 +146,7 @@ class EbsdWizard(WizardController):
         self.detector = detector
         self.pc = pc
         # The detector's angles relative to the sample, as keyword arguments
-        # of the spyde.ebsd simulators (_resolve_geometry).
+        # of the de_ebsd.pipeline.ebsd simulators (_resolve_geometry).
         self.geometry = dict(geometry or _resolve_geometry(None))
         self.background = background
         self.background_sigma = float(background_sigma)
@@ -175,11 +175,11 @@ class EbsdWizard(WizardController):
         is invariant to gain and offset but not to a spatial gradient, so a
         pattern corrected differently from the dictionary's expectations scores
         differently, and the crosshair preview would stop predicting the map
-        (:mod:`spyde.ebsd.preprocess`).
+        (:mod:`de_ebsd.pipeline.ebsd.preprocess`).
         """
         if self.background in (None, "none"):
             return np.asarray(patterns, float)
-        from spyde.ebsd.preprocess import remove_background
+        from de_ebsd.pipeline.ebsd.preprocess import remove_background
         arr = np.asarray(patterns, float)
         single = arr.ndim == 2
         if single:
@@ -252,15 +252,15 @@ def _resolve_pc(signal, payload) -> tuple[float, float, float]:
 
 def _resolve_geometry(signal) -> dict:
     """The detector's orientation relative to the sample, in degrees, as the
-    keyword arguments every ``spyde.ebsd`` simulator takes.
+    keyword arguments every ``de_ebsd.pipeline.ebsd`` simulator takes.
 
     Read from the microscope set-up the phase viewer edits
-    (:func:`spyde.ebsd.microscope.read_setup`: metadata, then the detector
+    (:func:`de_ebsd.pipeline.ebsd.microscope.read_setup`: metadata, then the detector
     recorded with the scan, then the EBSD defaults), so the dictionary, the
     drawn bands and the viewer all see the same geometry.
     """
-    from spyde.ebsd.bands import DETECTOR_TILT, SAMPLE_TILT
-    from spyde.ebsd.microscope import read_setup
+    from de_ebsd.pipeline.ebsd.bands import DETECTOR_TILT, SAMPLE_TILT
+    from de_ebsd.pipeline.ebsd.microscope import read_setup
 
     geometry = {"sample_tilt": SAMPLE_TILT, "detector_tilt": DETECTOR_TILT,
                 "azimuthal": 0.0, "twist": 0.0}
@@ -405,8 +405,8 @@ def ebsd_build_dictionary(session, plot, payload) -> None:
 
     def _work():
         try:
-            from spyde.ebsd.bands import cubic_reflectors, reflectors_from_phase
-            from spyde.ebsd.indexing import (
+            from de_ebsd.pipeline.ebsd.bands import cubic_reflectors, reflectors_from_phase
+            from de_ebsd.pipeline.ebsd.indexing import (
                 SinglePatternIndexer, sample_orientations, simulate_dictionary,
             )
 
@@ -593,7 +593,7 @@ def _index_chunk(block, wiz, keep, refine, steps, dict_euler):
     ``map_blocks`` can express; float64 so the dictionary indices riding in the
     tail stay exact.
     """
-    from spyde.ebsd.indexing import dictionary_index
+    from de_ebsd.pipeline.ebsd.indexing import dictionary_index
 
     by, bx = block.shape[:2]
     out = np.zeros((by, bx, 4 + keep), np.float64)
@@ -606,7 +606,7 @@ def _index_chunk(block, wiz, keep, refine, steps, dict_euler):
     sc = res.best_score.reshape(by, bx)
 
     if refine:
-        from spyde.ebsd.refine import refine_orientations
+        from de_ebsd.pipeline.ebsd.refine import refine_orientations
         with _REFINE_LOCK:
             ref = refine_orientations(
                 corrected, eul, detector=wiz.detector, pc=wiz.pc,
@@ -633,7 +633,7 @@ def _packed_index_graph(scan, wiz, *, keep, refine, steps):
 
 def _adp_chunk(block, *, wiz):
     """Average dot-product map for one HALOED navigation chunk."""
-    from spyde.ebsd.preprocess import average_dot_product_map
+    from de_ebsd.pipeline.ebsd.preprocess import average_dot_product_map
 
     if block.shape[0] == 0 or block.shape[1] == 0:
         return np.zeros(block.shape[:2], np.float32)
@@ -720,9 +720,9 @@ def _compute_nav_chunks(lazy, stopped, *, on_chunk=None, label="computing"):
 def _run_indexing(session, tree, wiz, *, keep, refine, steps):
     """Whole-field index (+ optional refine) → the IPF window. Synchronous;
     call from a worker."""
-    from spyde.ebsd.crystal_map import orientation_similarity_map
-    from spyde.ebsd.indexing import dictionary_index
-    from spyde.ebsd.preprocess import average_dot_product_map
+    from de_ebsd.pipeline.ebsd.crystal_map import orientation_similarity_map
+    from de_ebsd.pipeline.ebsd.indexing import dictionary_index
+    from de_ebsd.pipeline.ebsd.preprocess import average_dot_product_map
 
     root = tree.root
     ny, nx = _nav_shape(root)

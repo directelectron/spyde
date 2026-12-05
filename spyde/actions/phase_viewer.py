@@ -23,16 +23,16 @@ in the sample frame and carried into the detector frame for display.
 
 Dragging either 3-D pane turns the crystal in both and repaints the
 detector. The master pattern is either the kinematic bands
-(:func:`spyde.ebsd.bands.band_intensity`, the profile the EBSD wizard's
+(:func:`de_ebsd.pipeline.ebsd.bands.band_intensity`, the profile the EBSD wizard's
 dictionary uses) or a full dynamical simulation from de_ebsd when it is
 installed; both are sampled at the same directions, so switching changes
 the intensities and never the geometry.
 
 Which microscope is read off the signal, not chosen. The set-up's numbers
 are read from, and written back to, the signal's metadata
-(:mod:`spyde.ebsd.microscope`), so the indexing wizards see them too. On an
+(:mod:`de_ebsd.pipeline.ebsd.microscope`), so the indexing wizards see them too. On an
 EBSD scan the pattern centre can instead be solved from the scan's own
-patterns (:mod:`spyde.ebsd.calibrate`).
+patterns (:mod:`de_ebsd.pipeline.ebsd.calibrate`).
 """
 from __future__ import annotations
 
@@ -106,7 +106,7 @@ class PhaseViewer:
     """
 
     def __init__(self, session, tree, phase: dict, structure, setup):
-        from spyde.ebsd.spots import reflections_from_phase
+        from de_ebsd.pipeline.ebsd.spots import reflections_from_phase
 
         self.session = session
         self.tree = tree
@@ -135,7 +135,7 @@ class PhaseViewer:
         return float(self.setup["beam_energy"])
 
     def reflectors(self):
-        from spyde.ebsd.bands import reflectors_from_phase
+        from de_ebsd.pipeline.ebsd.bands import reflectors_from_phase
 
         if self.voltage not in self._reflectors:
             self._reflectors[self.voltage] = reflectors_from_phase(
@@ -156,7 +156,7 @@ class PhaseViewer:
         Slow (~1 s for the bands, longer for a full simulation), so callers
         on the main thread go through :meth:`_refresh_texture`.
         """
-        from spyde.ebsd.bands import band_sphere, sphere_directions
+        from de_ebsd.pipeline.ebsd.bands import band_sphere, sphere_directions
 
         key = self._texture_key()
         if key not in self._textures:
@@ -172,7 +172,7 @@ class PhaseViewer:
         return self._textures[key]
 
     def _geometry(self) -> None:
-        from spyde.ebsd.microscope import detector_rays, detector_to_sample
+        from de_ebsd.pipeline.ebsd.microscope import detector_rays, detector_to_sample
 
         self.shape = preview_shape(self.tree.root, self.setup.microscope)
         rays = detector_rays(self.setup, self.shape)
@@ -195,7 +195,7 @@ class PhaseViewer:
         so a ray ``r`` came from crystal direction ``displayedᵀ r`` — as rows,
         ``r @ displayed``.
         """
-        from spyde.ebsd.bands import band_intensity
+        from de_ebsd.pipeline.ebsd.bands import band_intensity
 
         crystal_rays = self._rays @ self.displayed()
         if self.master == "full" and self._full_key() in self._full_patterns:
@@ -208,8 +208,8 @@ class PhaseViewer:
 
     def spots(self):
         """``(pixels, radii)`` of the kinematic spots, or empty arrays."""
-        from spyde.ebsd.bands import wavelength
-        from spyde.ebsd.spots import spot_pixels
+        from de_ebsd.pipeline.ebsd.bands import wavelength
+        from de_ebsd.pipeline.ebsd.spots import spot_pixels
 
         if not (self.show_spots and self.setup.microscope == "TEM"):
             return np.empty((0, 2)), np.empty(0)
@@ -221,8 +221,8 @@ class PhaseViewer:
     # ── figure ───────────────────────────────────────────────────────────────
     def build_figure(self, texture: np.ndarray) -> None:
         import anyplotlib as apl
-        from spyde.ebsd.bands import sphere_directions
-        from spyde.ebsd.unit_cell import ELEMENT_COLOURS, unit_cell
+        from de_ebsd.pipeline.ebsd.bands import sphere_directions
+        from de_ebsd.pipeline.ebsd.unit_cell import ELEMENT_COLOURS, unit_cell
 
         self.figure, (sphere_axes, cell_axes, detector_axes) = apl.subplots(
             1, 3, figsize=FIGURE_SIZE)
@@ -271,7 +271,7 @@ class PhaseViewer:
         self.cell.add_event_handler(self._handlers["cell"], "pointer_move", "pointer_up")
 
     def _paint_detector(self) -> None:
-        from spyde.ebsd.bands import matrix_to_euler
+        from de_ebsd.pipeline.ebsd.bands import matrix_to_euler
 
         self.detector.set_data(self.pattern())
         pixels, radii = self.spots()
@@ -329,7 +329,7 @@ class PhaseViewer:
 
     # ── set-up changes ───────────────────────────────────────────────────────
     def set_field(self, key: str, value: float) -> None:
-        from spyde.ebsd.microscope import write_field
+        from de_ebsd.pipeline.ebsd.microscope import write_field
 
         write_field(self.tree.root, self.setup.microscope, key, value)
         old_key = self._texture_key()
@@ -411,7 +411,7 @@ class PhaseViewer:
         The crystal is turned to the centre pattern's orientation, so the
         detector preview shows what that pattern should look like.
         """
-        from spyde.ebsd.calibrate import (MIN_FIT, calibration_positions,
+        from de_ebsd.pipeline.ebsd.calibrate import (MIN_FIT, calibration_positions,
                                           read_patterns, solve_pattern_centre)
 
         if not self.can_solve() or self.solve_state == "solving":
@@ -542,7 +542,7 @@ def show_phase(session, plot, payload) -> None:
     it is. Otherwise reading the structure and computing the band sphere take
     about a second, so they run off the main thread.
     """
-    from spyde.ebsd.microscope import read_setup
+    from de_ebsd.pipeline.ebsd.microscope import read_setup
 
     tree, phase, existing = _viewer_for(session, plot, payload)
     if tree is None:

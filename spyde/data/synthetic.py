@@ -380,29 +380,21 @@ def atom_lattice(grid=(8, 10), spacing: float = 16.0, *, sigma: float = 2.6,
 # EBSD
 # ---------------------------------------------------------------------------
 
-# The projection, the band set and the pattern renderer live in
-# `spyde.ebsd.bands` — the ONE place that geometry is written down. The
+# The projection, the band set and the pattern renderer live in de-ebsd's
+# `de_ebsd.pipeline.ebsd.bands` — the ONE place that geometry is written down. The
 # generator, the dictionary simulator and the live band overlay all import it
-# from there, so an indexing test cannot pass by having two sides make the same
-# mistake in the same place, and the overlay's lines cannot drift away from the
-# bands they are drawn on. Re-exported here under the names this module has
-# always used. (`spyde.ebsd.bands` is numpy-only and imports nothing from
-# spyde outside `spyde.ebsd`, so this cannot cycle.)
-from spyde.ebsd.bands import (                                      # noqa: E402
-    cubic_reflectors as _cubic_reflectors,
-    detector_directions,
-    euler_to_matrix as _euler_to_matrix,
-    normals_to_sample as _normals_to_sample,
-    sample_directions as _sample_directions,
-    simulate_patterns,
-)
+# from there, so the overlay's lines cannot drift away from the bands they are
+# drawn on. They are imported where they are used: importing de-ebsd loads
+# torch, which every other dataset here can do without.
 
 
 def _cubic_plane_normals() -> tuple[np.ndarray, np.ndarray]:
     """{111}, {200} and {220} plane normals for a cubic crystal, with rough
     structure-factor weights. One normal per Friedel pair (a band and its
     inverse are the same band)."""
-    refl = _cubic_reflectors()
+    from de_ebsd.pipeline.ebsd.bands import cubic_reflectors
+
+    refl = cubic_reflectors()
     return refl.normals, refl.weights
 
 
@@ -427,6 +419,9 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
     ``metadata.Spyde.synthetic["euler"]`` as ``(ny, nx, 3)`` radians.
     """
     import hyperspy.api as hs
+    from de_ebsd.pipeline.ebsd.bands import (
+        cubic_reflectors, euler_to_matrix, normals_to_sample, sample_directions,
+    )
 
     ny, nx = int(nav[0]), int(nav[1])
     dy, dx = int(detector[0]), int(detector[1])
@@ -442,15 +437,15 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
     phi1[grain2], Phi[grain2], phi2[grain2] = (np.deg2rad(70.0),
                                                np.deg2rad(55.0),
                                                np.deg2rad(40.0))
-    rot = _euler_to_matrix(phi1, Phi, phi2)       # (ny, nx, 3, 3)
+    rot = euler_to_matrix(phi1, Phi, phi2)       # (ny, nx, 3, 3)
 
     # --- detector directions (gnomonic), in the sample frame ---------------
     # The standard EBSD geometry (70° sample tilt), the one the wizard assumes
     # when a scan records none.
     gy, gx = np.mgrid[0:dy, 0:dx].astype(float)
-    r = _sample_directions(detector, pc)                # (dy, dx, 3)
+    r = sample_directions(detector, pc)                # (dy, dx, 3)
 
-    refl = _cubic_reflectors()
+    refl = cubic_reflectors()
     normals, weights, widths = refl.normals, refl.weights, refl.widths
 
     data = np.empty((ny, nx, dy, dx), dtype=np.float32)
@@ -459,7 +454,7 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
         for ix in range(nx):
             # Rotate the plane normals into the sample frame for this pixel
             # (bands.normals_to_sample owns the direction and why it matters).
-            n_rot = _normals_to_sample(normals, rot[iy, ix])   # (B, 3)
+            n_rot = normals_to_sample(normals, rot[iy, ix])   # (B, 3)
             d = flat_r @ n_rot.T                            # (dy*dx, B)
             band = np.exp(-0.5 * (d / widths) ** 2) * weights
             data[iy, ix] = band.sum(1).reshape(dy, dx).astype(np.float32)
