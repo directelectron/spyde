@@ -229,14 +229,17 @@ def attach_vector_overlay(vecs, tree, *, color="#ff3030", name="found_vectors",
 
 # ── the Find Vectors tuning preview ──────────────────────────────────────────
 
-def _blurred_centre_frame(window, centre, sigma: float) -> np.ndarray:
-    """The centre frame of a navigation window, Gaussian-blurred over the two
-    innermost navigation axes.
+def _blurred_centre_frame(window, centre, sigma: float,
+                          scan_average: bool = False) -> np.ndarray:
+    """The centre frame of a navigation window, averaged with its 8 scan
+    neighbors and/or Gaussian-blurred over the two innermost navigation axes.
 
-    That is the batch's blur: ``(sigma, sigma, 0, 0)`` over a scan, with any
-    leading axis (a 5-D stack's time index) held at the requested position
-    rather than blurred across. ``centre`` is None when there is no blur to
-    apply and the recipe handed over one frame instead of a window."""
+    That is the batch's order and blur: the 3 x 3 average first
+    (``find_vectors.chunk.average_scan_neighbors``), then ``(sigma, sigma, 0,
+    0)`` over a scan, with any leading axis (a 5-D stack's time index) held at
+    the requested position rather than blurred across. ``centre`` is None when
+    there is nothing to apply and the recipe handed over one frame instead of a
+    window."""
     window = np.asarray(window, dtype=np.float32)
     if centre is None:
         return window
@@ -244,6 +247,10 @@ def _blurred_centre_frame(window, centre, sigma: float) -> np.ndarray:
     while len(centre) > 2:
         window = window[centre[0]]
         centre = centre[1:]
+    # The average is over a scan's two axes; a line of patterns has one.
+    if scan_average and len(centre) == 2 and window.ndim > 2:
+        from spyde.actions.find_vectors.chunk import average_scan_neighbors
+        window = average_scan_neighbors(window, len(centre))
     if sigma > 0 and window.ndim > 2:
         from scipy.ndimage import gaussian_filter
         spread = (sigma,) * len(centre) + (0,) * (window.ndim - len(centre))
@@ -273,16 +280,18 @@ def _transform_levels(response, method: str, threshold: float):
 
 
 def find_vectors_preview(window, centre=None, *, params: dict, sigma: float,
-                         beamstop_mask, show_transform: bool, position=None) -> dict:
+                         beamstop_mask, show_transform: bool, position=None,
+                         scan_average: bool = False) -> dict:
     """The peaks the detector finds in the frame under the crosshair, the image
     it found them in when the transform view is on, and the beam stop it
     excluded.
 
-    With a navigation blur the recipe hands over the window and the requested
-    position inside it; with no blur it hands over that one frame."""
+    With a navigation blur or the 3 x 3 scan average the recipe hands over the
+    window and the requested position inside it; with neither it hands over
+    that one frame."""
     from spyde.actions.find_vectors import _find_peaks_single_frame
 
-    frame = _blurred_centre_frame(window, centre, float(sigma))
+    frame = _blurred_centre_frame(window, centre, float(sigma), bool(scan_average))
     if show_transform:
         peaks, response = _find_peaks_single_frame(
             frame, params, beamstop_mask=beamstop_mask, with_response=True)
@@ -348,11 +357,14 @@ def _beamstop_for(tree, signal, params: dict):
     return _dilate_mask(raw, dilate) if dilate > 0 else raw
 
 
-def _preview_depth(signal, sigma: float):
-    """The navigation neighbourhood the blur needs, flat on every axis above
-    the two the scan is blurred over, so a stack's time axis is never crossed
-    and the window stays ``(2d+1)`` frames per blurred axis."""
+def _preview_depth(signal, sigma: float, scan_average: bool = False):
+    """The navigation neighbourhood the blur and the 3 x 3 scan average need,
+    flat on every axis above the two the scan is blurred over, so a stack's
+    time axis is never crossed and the window stays ``(2d+1)`` frames per
+    blurred axis."""
     radius = int(np.ceil(3 * sigma)) if sigma > 0 else 0
+    if scan_average:
+        radius = max(radius, 1)
     navigation_dimension = int(signal.axes_manager.navigation_dimension)
     if radius == 0 or navigation_dimension <= 2:
         return radius
@@ -370,17 +382,18 @@ def attach_find_vectors_preview(dp_plot, signal, tree, params: dict,
     a moment later: detecting it reads frames, which does not belong on the
     thread the caret is dispatched on."""
     sigma = float(params.get("sigma", 0.0))
+    scan_average = bool(params.get("scan_average", False))
     style = {"radius": _preview_marker_radius(params), "edgecolors": color,
              "facecolors": None, "linewidths": 1.5, "alpha": 1.0}
     node = _add_overlay(
         tree, signal, find_vectors_preview, name="fv_preview",
-        depth=_preview_depth(signal, sigma),
+        depth=_preview_depth(signal, sigma, scan_average),
         expensive=str(params.get("method", "")).lower() == "neural",
         groups={"peaks": ("circles", style),
                 "transform": ("transform", {}),
                 "mask": ("mask", {"color": "#ff8a3d", "alpha": 0.35})},
         static={"params": _detector_params(params), "sigma": sigma,
-                "beamstop_mask": None,
+                "scan_average": scan_average, "beamstop_mask": None,
                 "show_transform": bool(params.get("show_transform"))},
         iterating={"position": NavigationPosition()},
         on_value=lambda value: _emit_preview_histogram(dp_plot, value),
@@ -448,11 +461,14 @@ def remove_find_vectors_preview(tree) -> None:
 def tune_find_vectors_preview(tree, node, params: dict) -> None:
     """Apply a new parameter set to the live preview and redraw at the current
     crosshair position. The circle radius rides the next value, so nothing is
-    rebuilt for it; the beam stop, if it changed, lands from the overlay lane."""
+    rebuilt for it; the navigation window follows the blur and the 3 x 3 scan
+    average; the beam stop, if it changed, lands from the overlay lane."""
     sigma = float(params.get("sigma", 0.0))
+    scan_average = bool(params.get("scan_average", False))
     node.expensive = str(params.get("method", "")).lower() == "neural"
     tree.replace_overlay_static(
-        node, params=_detector_params(params), sigma=sigma,
+        node, depth=_preview_depth(node.parent.signal, sigma, scan_average),
+        params=_detector_params(params), sigma=sigma, scan_average=scan_average,
         show_transform=bool(params.get("show_transform")))
     request_beamstop(tree, node, params)
 
