@@ -240,7 +240,7 @@ def commit_result_tree(session, *, title: str, primary, primary_label: str | Non
     _stamp_provenance(tree, new_sig, provenance)
     for k, v in (attrs or {}).items():
         setattr(tree, k, v)
-    finish_result_tree(session, tree, primary=primary, primary_label=primary_label or title,
+    finish_result_tree(session, tree, primary=primary, primary_label=primary_label,
                        views=views, levels=levels, cmap=cmap, source_signal=source_signal,
                        value_units=value_units, signed=signed)
     if on_tree is not None:

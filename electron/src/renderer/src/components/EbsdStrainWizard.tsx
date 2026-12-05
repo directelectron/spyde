@@ -94,6 +94,9 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   useWizardEvent('spyde:ebsd_strain_done', windowId, (d) => {
     setStatus(`${Number(d.fitted)} points fitted — the maps are in the new EBSD Strain tree.`)
   })
+  useWizardEvent('spyde:ebsd_strain_stopped', windowId, (d) => {
+    setStatus(d.error ? `The fit failed: ${String(d.error)}` : 'The fit stopped.')
+  })
 
   const run = () => {
     sendAction('ebsd_strain_run', params(), windowId)
