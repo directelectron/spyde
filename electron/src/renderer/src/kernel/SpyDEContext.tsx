@@ -1460,6 +1460,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
         case 'ebsd_match':
         // EBSD Strain: the scan's fit finished.
         case 'ebsd_strain_done':
+        case 'ebsd_strain_stopped':
         case 'ebsd_strain_setup':
         // The Examples menu's contents (em-database): techniques, sizes,
         // shapes and which datasets are already downloaded. Consumed by

@@ -68,6 +68,18 @@ class TestCommitResultTree:
         # Contrast locked (no auto-level) on the primary plot.
         assert sp.needs_auto_level is False
 
+    def test_a_plain_commit_tags_no_view(self, window, monkeypatch):
+        """No label and no views (Virtual Image, Extract Navigator): the window
+        is a plain map, with no view chip of its own."""
+        from spyde.drawing.plots.plot import Plot
+
+        tagged = []
+        monkeypatch.setattr(Plot, "set_view_tag",
+                            lambda self, *args, **kwargs: tagged.append(args), raising=False)
+        commit_result_tree(window["window"], title="Virtual image",
+                           primary=np.ones((4, 5), np.float32))
+        assert tagged == []
+
     def test_root_signal_carries_primary_data(self, window):
         session = window["window"]
         (tree, exx) = self._commit(session)

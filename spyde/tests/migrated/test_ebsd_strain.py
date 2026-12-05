@@ -240,6 +240,7 @@ class TestTheCaret:
                 for label in ("εyy", "εxy", "rotation", "score")} <= titles
         assert not hasattr(action, "ebsd_strain_commit")
 
+
     def test_close_takes_the_reference_and_crosses_away(self, ebsd_session):
         plot = _pattern_plot(ebsd_session)
         tree = plot.signal_tree
@@ -268,3 +269,92 @@ class TestTheCaret:
         assert signal.metadata.get_item("Acquisition_instrument.SEM.Detector.EBSD.pc_y") == 0.4
         horizontal, _ = plot.signal_tree._ebsd_strain.cross((0, 0))
         assert horizontal[:, 1].tolist() == [0.4 * 40 - 0.5] * 2
+
+
+class TestARunEnds:
+    """Every way a run can end: the fit stops when either window closes or a
+    second Run starts, a stopped or failed run closes its own tree, and
+    closing only the caret leaves the run going."""
+
+    @pytest.fixture
+    def held(self, ebsd_session, monkeypatch):
+        """Open the caret and hold the next run inside its reference build
+        until ``release`` is set; ``sent`` collects what the caret is told."""
+        import threading
+
+        release = threading.Event()
+        entered = threading.Event()
+        sent = []
+
+        def build_reference(*args, **kwargs):
+            entered.set()
+            release.wait(20)
+            if getattr(release, "error", None):
+                raise RuntimeError(release.error)
+            return _RecordingReference()
+
+        monkeypatch.setattr(compute, "build_reference", build_reference)
+        monkeypatch.setattr(action, "emit", sent.append)
+        plot = _pattern_plot(ebsd_session)
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
+        yield plot, release, entered, sent
+        release.set()
+
+    @staticmethod
+    def _run(session, plot, entered):
+        action.ebsd_strain_run(session, plot, {})
+        result = plot.signal_tree._ebsd_strain.result_tree
+        assert entered.wait(20)
+        return result
+
+    @staticmethod
+    def _stopped(sent):
+        return [message for message in sent if message.get("type") == "ebsd_strain_stopped"]
+
+    def test_closing_the_result_window_stops_the_fit(self, ebsd_session, held):
+        plot, release, entered, sent = held
+        result = self._run(ebsd_session, plot, entered)
+        ebsd_session._close_tree(result)
+        release.set()
+        assert _wait(lambda: self._stopped(sent))
+        assert result not in ebsd_session.signal_trees
+        assert self._stopped(sent)[0]["error"] is None
+        assert not any(message.get("type") == "ebsd_strain_done" for message in sent)
+
+    def test_closing_the_scan_stops_the_fit_and_closes_its_tree(self, ebsd_session, held):
+        plot, release, entered, sent = held
+        source = plot.signal_tree
+        result = self._run(ebsd_session, plot, entered)
+        ebsd_session._close_tree(source)
+        release.set()
+        assert _wait(lambda: result not in ebsd_session.signal_trees)
+        assert getattr(result, "_spyde_closed", False)
+
+    def test_a_second_run_stops_the_first_and_closes_its_tree(self, ebsd_session, held):
+        plot, release, entered, sent = held
+        first = self._run(ebsd_session, plot, entered)
+        entered.clear()
+        second = self._run(ebsd_session, plot, entered)
+        release.set()
+        assert _wait(lambda: first not in ebsd_session.signal_trees)
+        assert _wait(lambda: len(list(second.walk())) == 9)
+        assert self._stopped(sent) == []
+
+    def test_a_failed_run_closes_its_tree_and_tells_the_caret(self, ebsd_session, held):
+        plot, release, entered, sent = held
+        result = self._run(ebsd_session, plot, entered)
+        release.error = "the reference would not build"
+        release.set()
+        assert _wait(lambda: self._stopped(sent))
+        assert "would not build" in self._stopped(sent)[0]["error"]
+        assert result not in ebsd_session.signal_trees
+
+    def test_closing_only_the_caret_leaves_the_run_going(self, ebsd_session, held):
+        plot, release, entered, sent = held
+        wizard = plot.signal_tree._ebsd_strain
+        result = self._run(ebsd_session, plot, entered)
+        action.ebsd_strain_close(ebsd_session, plot)
+        release.set()
+        assert _wait(lambda: len(list(result.walk())) == 9)
+        assert tree_lock(result) is None and result in ebsd_session.signal_trees
+        assert wizard.result_tree is result

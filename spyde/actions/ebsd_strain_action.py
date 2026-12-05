@@ -219,12 +219,12 @@ class EbsdStrainWizard(WizardController):
 
     # ── run ──
     def orientations(self):
-        """Each point's orientation matrix, phase, the phase's point-group
-        operators and the reference's orientation, from the tree's EBSD
+        """Each point's orientation matrix and phase, and the reference's
+        point-group operators, orientation and phase, from the tree's EBSD
         orientation map; all None without one."""
         orientation_map = getattr(self.tree, "orientation_map", None)
         if orientation_map is None:
-            return None, None, None, None
+            return None, None, None, None, None
         from orix.quaternion import Rotation
         from spyde.signals.orientation_map import orix_phase_from_dict
 
@@ -232,30 +232,36 @@ class EbsdStrainWizard(WizardController):
         quats = np.asarray(orientation_map.quats)[..., 0, :].reshape(-1, 4)
         rotations = Rotation(quats).to_matrix().reshape(ny, nx, 3, 3)
         phases = np.asarray(orientation_map.phase_idx)[..., 0]
-        phase = orix_phase_from_dict(orientation_map.phases[0])
-        symmetry = phase.point_group.to_matrix()
         reference = self.reference_points()
         # The middle of the area: one indexed orientation, not an average of
         # several that differ by their noise.
         middle = tuple(np.round(reference.mean(0)).astype(int))
-        return rotations, phases, symmetry, rotations[middle]
+        reference_phase = int(phases[middle])
+        phase = orix_phase_from_dict(orientation_map.phases[reference_phase])
+        symmetry = phase.point_group.to_matrix()
+        return rotations, phases, symmetry, rotations[middle], reference_phase
 
     def run(self) -> None:
-        """Build the reference and fit the scan, on a worker; the εxx map
-        fills in as it goes."""
-        from spyde.actions.lifecycle import run_on_worker, unlock_tree
+        """Build the reference and fit the scan on a worker, in a new EBSD
+        Strain tree whose εxx map fills in as it goes.
+
+        A run belongs to its tree, not to the caret: closing the caret leaves
+        it running. Closing the scan or the result window stops it, and so
+        does a second Run; a stopped or failed run closes its tree, since a
+        partial map with zeros where nothing was fitted is not a result."""
+        from spyde.actions.lifecycle import run_on_worker
 
         self._cancel()
-        stopped = [False]
-        self._stopped = stopped
-        if hasattr(self.tree, "register_cancel"):
-            self.tree.register_cancel(flag=stopped)
-        generation = self.guard()
         params = dict(self.params)
         geometry = self.geometry()
         points = self.reference_points()
-        rotations, phases, symmetry, reference_rotation = self.orientations()
+        rotations, phases, symmetry, reference_rotation, reference_phase = self.orientations()
         result_tree = self._open_result_window()
+        stopped = [False]
+        self._stopped = stopped
+        trees = (self.tree, result_tree)
+        for tree in trees:
+            tree.register_cancel(flag=stopped)
 
         def work():
             from spyde.actions import ebsd_strain_compute as compute
@@ -264,37 +270,55 @@ class EbsdStrainWizard(WizardController):
             # The scan as EBSD indexing reads it: lazy, chunked over the scan,
             # whole patterns; a chunk of patterns in memory at a time.
             scan = _lazy_scan(self.signal)
-            try:
-                pattern = None
-                if params["fixed_pattern"]:
-                    emit_status("EBSD strain: the camera's fixed pattern…")
-                    pattern = compute.fixed_pattern_from_scan(scan, self.nav_shape, exclude=points)
-                emit_status(f"EBSD strain: the reference from {len(points)} points…")
-                reference = compute.build_reference(
-                    compute.reference_sum(scan, points, pattern), geometry, self.nav_shape,
-                    points, rotation=reference_rotation, symmetry=symmetry,
-                    phase=0 if rotations is not None else None,
-                    most=int(params["fit_side"]))
-                maps = compute.StrainMaps.empty(self.nav_shape)
+            pattern = None
+            if params["fixed_pattern"]:
+                emit_status("EBSD strain: the camera's fixed pattern…")
+                pattern = compute.fixed_pattern_from_scan(scan, self.nav_shape, exclude=points)
+            if stopped[0]:
+                return None
+            emit_status(f"EBSD strain: the reference from {len(points)} points…")
+            reference = compute.build_reference(
+                compute.reference_sum(scan, points, pattern), geometry, self.nav_shape,
+                points, rotation=reference_rotation, symmetry=symmetry,
+                phase=reference_phase, most=int(params["fit_side"]))
+            if stopped[0]:
+                return None
+            maps = compute.StrainMaps.empty(self.nav_shape)
 
-                def landed(chunk, nav_slice):
-                    maps.place(chunk, nav_slice)
+            def landed(chunk, nav_slice):
+                maps.place(chunk, nav_slice)
+                if not stopped[0]:
                     self._paint(result_tree, maps)
 
-                graph = compute.strain_graph(
-                    scan, reference, geometry, self.nav_shape, pattern=pattern,
-                    rotations=rotations, phases=phases, grain_deg=params["grain_deg"])
-                _compute_nav_chunks(graph, stopped, on_chunk=landed, label="fitting strain")
-                return maps
-            finally:
-                if hasattr(self.tree, "unregister_cancel"):
-                    self.tree.unregister_cancel(flag=stopped)
+            graph = compute.strain_graph(
+                scan, reference, geometry, self.nav_shape, pattern=pattern,
+                rotations=rotations, phases=phases, grain_deg=params["grain_deg"])
+            if _compute_nav_chunks(graph, stopped, on_chunk=landed,
+                                   label="fitting strain") is None:
+                return None
+            return maps
 
-        def done(maps):
+        def end(maps, error=None):
+            """On the main thread, whichever way the run ended."""
+            from spyde.actions.lifecycle import unlock_tree
+
+            for tree in trees:
+                tree.unregister_cancel(flag=stopped)
+            # A run stopped by a second Run says nothing: the caret now
+            # reports the new one.
+            latest = self._stopped is stopped
+            if latest:
+                self._stopped = None
             # The tree refuses new nodes while it is locked, so it is unlocked
             # before the components are added to it.
             unlock_tree(result_tree)
-            if not self.still(generation) or stopped[0]:
+            if maps is None or stopped[0] or getattr(result_tree, "_spyde_closed", False):
+                self._close_result(result_tree)
+                if error is not None:
+                    emit_error(f"EBSD strain failed: {error}")
+                if latest:
+                    emit({"type": "ebsd_strain_stopped", "window_id": self.src_plot.window_id,
+                          "error": None if error is None else str(error)})
                 return
             self._finish(result_tree, maps)
             fitted = int(np.isfinite(maps.score).sum())
@@ -304,11 +328,23 @@ class EbsdStrainWizard(WizardController):
                   "fitted": fitted})
 
         def failed(error):
-            unlock_tree(result_tree)
-            emit_error(f"EBSD strain failed: {error}")
+            # Runs on the worker thread; the tree is closed on the main one.
+            dispatch = getattr(self.session, "_dispatch_to_main", None)
+            dispatch(lambda: end(None, error)) if dispatch is not None else end(None, error)
 
-        run_on_worker(self.session, work, name="ebsd-strain-run", on_done=done,
+        run_on_worker(self.session, work, name="ebsd-strain-run", on_done=end,
                       on_error=failed)
+
+    def _close_result(self, result_tree) -> None:
+        """Close a run's tree that holds no result, if it is still open."""
+        if self.result_tree is result_tree:
+            self.result_tree = None
+        if getattr(result_tree, "_spyde_closed", False):
+            return
+        try:
+            self.session._close_tree(result_tree)
+        except Exception as e:
+            log.debug("closing the stopped EBSD strain tree failed: %s", e)
 
     def _open_result_window(self):
         """The run's EBSD Strain tree, opened before the fit with a blank εxx
@@ -346,10 +382,9 @@ class EbsdStrainWizard(WizardController):
         dispatch(paint) if dispatch is not None else paint()
 
     def _cancel(self) -> None:
+        """Stop the run in flight; its own ending closes its tree."""
         if self._stopped is not None:
             self._stopped[0] = True
-            if hasattr(self.tree, "unregister_cancel"):
-                self.tree.unregister_cancel(flag=self._stopped)
             self._stopped = None
 
     def _finish(self, result_tree, maps) -> None:
@@ -375,7 +410,6 @@ class EbsdStrainWizard(WizardController):
         if self._closed:
             return
         self._closed = True
-        self._cancel()
         for node in self.overlays:
             try:
                 self.tree.remove_overlay(node)

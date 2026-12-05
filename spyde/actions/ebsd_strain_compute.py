@@ -129,8 +129,8 @@ def fixed_pattern_from_scan(scan, nav_shape, *, frames: int = FIXED_PATTERN_FRAM
     flat = np.linspace(0, ny * nx - 1, min(frames + len(skip), ny * nx)).round().astype(int)
     points = [p for p in (divmod(int(i), nx) for i in flat) if p not in skip][:frames]
     selection = _selection(scan, points)
-    pieces = (selection[lo:lo + SELECTION_FRAMES].compute(scheduler="threads")
-              for lo in range(0, len(points), SELECTION_FRAMES))
+    pieces = (selection[start:start + SELECTION_FRAMES].compute(scheduler="threads")
+              for start in range(0, len(points), SELECTION_FRAMES))
     return fixed_pattern(pieces, device=device)
 
 
