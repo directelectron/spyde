@@ -229,6 +229,10 @@ class ActionRouterMixin:
             self._set_axis(plot, payload)
         elif action == "set_reciprocal_units":
             self._set_reciprocal_units(plot, payload)
+        elif action == "set_pattern_center":
+            self._set_pattern_center(plot, payload)
+        elif action == "show_pattern_center":
+            self._show_pattern_center(plot, payload)
         elif action == "set_metadata":
             self._set_metadata(plot, payload)
         elif action == "set_title":

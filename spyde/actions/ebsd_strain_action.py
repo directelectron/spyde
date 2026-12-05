@@ -49,8 +49,6 @@ DEFAULTS: dict = {
 FIT_SIDES = (256, 512, 1024)
 #: The reference rectangle and the pattern-center cross: Autopilot's purple.
 REFERENCE_COLOR = "#c678dd"
-#: Half the cross's arm, as a share of the pattern's width.
-CROSS_ARM = 0.04
 STRAIN_UNITS = "%"
 #: The geometry the caret shows and edits, written to the scan's metadata (the
 #: same fields EBSD indexing and the phase viewer read): what the data records
@@ -205,6 +203,7 @@ class EbsdStrainWizard(WizardController):
         """``(2, 2, 2)`` the two arms of the cross at the pattern center, in
         image pixels: at the scan point *position*, or at the reference
         area's middle."""
+        from spyde.actions import pattern_center
         from spyde.actions.ebsd_strain_compute import center_plane
 
         if which == "reference":
@@ -212,14 +211,7 @@ class EbsdStrainWizard(WizardController):
         else:
             row, column = (tuple(position) + (0, 0))[:2]
         center = center_plane(self.geometry(), self.nav_shape, [row], [column])[0]
-        rows, columns = self.frame_shape
-        # Bruker's pattern center: x from the left, y from the top, as shares
-        # of the screen's width and height, measured from the screen's edge;
-        # image pixels are centered on whole numbers, half a pixel in.
-        x, y = center[0] * columns - 0.5, center[1] * rows - 0.5
-        arm = CROSS_ARM * columns
-        return np.array([[[x - arm, y], [x + arm, y]], [[x, y - arm], [x, y + arm]]],
-                        np.float32)
+        return pattern_center.cross(center[0], center[1], self.frame_shape)
 
     def refresh_centers(self) -> None:
         from spyde.drawing.overlays import refresh_overlays_for

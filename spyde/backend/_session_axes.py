@@ -20,7 +20,9 @@ log = logging.getLogger(__name__)
 class AxesEditorMixin:
     def _emit_axes(self, tree) -> None:
         try:
-            from spyde.metadata_extract import build_axes_list, build_units_toggle
+            from spyde.metadata_extract import (
+                build_axes_list, build_pattern_center, build_units_toggle,
+            )
             ipc.emit({
                 "type": "axes_info",
                 "window_ids": self._tree_window_ids(tree),
@@ -29,6 +31,8 @@ class AxesEditorMixin:
                 # — the dock shows the units toggle when it is, and leaves the
                 # plain editable cell when it is not.
                 "units_toggle": build_units_toggle(tree),
+                # Present only for an EBSD scan: the dock's pattern-center row.
+                "pattern_center": build_pattern_center(tree),
             })
         except Exception as e:
             log.warning("axes emit failed: %s", e)
@@ -194,6 +198,42 @@ class AxesEditorMixin:
             return
 
         self._recalibrate(tree)
+
+    def _set_pattern_center(self, plot, payload: dict) -> None:
+        """Edit one pattern-center field (``pc_x``/``pc_y``/``pc_z``) from the
+        dock's row, on every node of the tree, and move the cross with it."""
+        tree = getattr(plot, "signal_tree", None) if plot is not None else None
+        field = payload.get("field")
+        if tree is None or field not in ("pc_x", "pc_y", "pc_z"):
+            return
+        from spyde.actions import pattern_center
+        from spyde.drawing.overlays import refresh_overlays_for
+
+        try:
+            value = float(payload.get("value"))
+        except (TypeError, ValueError):
+            return  # ignore non-numeric input mid-typing
+        if not pattern_center.valid(field, value):
+            ipc.emit_error("The pattern center must be a finite number, and its "
+                       "distance (z) above zero")
+            self._emit_axes(tree)  # put the recorded value back in the row
+            return
+        pattern_center.write_tree(tree, {field: value})
+        refresh_overlays_for(tree)
+        self._emit_axes(tree)
+
+    def _show_pattern_center(self, plot, payload: dict) -> None:
+        """Draw the pattern center on the displayed pattern, or take it off."""
+        tree = getattr(plot, "signal_tree", None) if plot is not None else None
+        if tree is None:
+            return
+        from spyde.actions import pattern_center
+        from spyde.drawing.overlays import refresh_overlays_for
+        from spyde.metadata_extract import _displayed_signal
+
+        pattern_center.show(tree, _displayed_signal(tree), bool(payload.get("on")))
+        refresh_overlays_for(tree)
+        self._emit_axes(tree)
 
     def _recalibrate(self, tree) -> None:
         """Re-push every plot in *tree* (re-reads the axes → updated scale bar /
