@@ -43,6 +43,9 @@ dependencies = [
     # builds it lazily as a sparse array and refuses to load one without this.
     "sparse",
     "pyxem",
+    "exspy>=0.3.2",        # EELS + EDS models, edges, quantification
+    "kikuchipy>=0.11.0",   # EBSD signals, IO, detector, master patterns
+    "atomap>=0.4.1",       # atom finding, sublattices, dumbbells
     # The Examples menu's datasets. One curated, checksummed, cited collection
     # (grouped by technique, with real acquisition metadata) instead of each
     # analysis library's own fixtures — adding a dataset is a YAML file
@@ -231,17 +234,6 @@ doc = [
     "pydata_sphinx_theme",
     "sphinx-gallery",
     "sphinx_design",
-]
-# Domain extras (0.3.0). Deliberately NOT core dependencies: each pulls a large
-# dependency tree, and the frozen app must stay installable for a user who only
-# does 4D-STEM. Actions gate on them with the `requires_package:` toolbar key,
-# so a missing extra hides the buttons instead of raising ImportError on click.
-# `spyde.data`'s synthetic generators never need them.
-eels = ["exspy>=0.3.2"]           # EELS + EDS models, edges, quantification
-ebsd = ["kikuchipy>=0.11.0"]      # EBSD signals, IO, detector, master patterns
-atoms = ["atomap>=0.4.1"]         # atom finding, sublattices, dumbbells
-all = [
-    "spyde[eels,ebsd,atoms]",
 ]
 
 [project.urls]

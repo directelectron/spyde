@@ -29,7 +29,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       test: ${{ steps.emit.outputs.test }}
-      extras: ${{ steps.emit.outputs.extras }}
     steps:
       # Two tiers: a PR runs a sharded subset, main runs the full cross
       # product. The subset must still cover BOTH non-Linux platforms on an
@@ -58,7 +57,6 @@ jobs:
             {"os":"macos-latest","python-version":"3.13","group":2}
           ]}
           JSON
-          extras={"group":[1,2]}
           OUT
           else
             cat >> "$GITHUB_OUTPUT" <<'OUT'
@@ -67,7 +65,6 @@ jobs:
            "python-version":["3.11","3.12","3.13"],
            "group":[0]}
           JSON
-          extras={"group":[0]}
           OUT
           fi
 
@@ -104,6 +101,19 @@ jobs:
 
       - name: Install (locked) + tests extra
         run: uv sync --frozen --extra tests --python ${{ matrix.python-version }}
+
+      # exspy fetches its EELS edge databases (42 MB each) from Zenodo on first
+      # use; uncached, a slow Zenodo fails whichever test builds an edge first.
+      # One entry per OS: pooch's cache directory differs on each.
+      - name: Cache exspy's edge databases (pooch)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pooch
+            ~/Library/Caches/pooch
+            ~\AppData\Local\pooch\pooch\Cache
+          key: pooch-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: pooch-${{ runner.os }}-
 
       - name: Versions
         run: |
@@ -143,55 +153,6 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-
-  # ── Domain extras (0.3.0) ──────────────────────────────────────────────────
-  # `test` runs with NO optional extras — the `requires_package:` gate must
-  # hide EELS/EBSD/atoms actions rather than raise ImportError. This job is
-  # the other half: with exspy/kikuchipy/atomap installed the gated code
-  # actually executes. One OS / one python; sharded x2 on PRs like `test`.
-  test-extras:
-    name: extras (ubuntu, py3.12${{ matrix.group && format(', shard {0}/2', matrix.group) || '' }})
-    needs: matrix-prep
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.group && 20 || 40 }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.matrix-prep.outputs.extras) }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          # Pinned: resolving "latest" hits the GitHub releases API, which
-          # took out every CI leg during the 2026-07 API outage.
-          version: "0.10.11"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      # NOT --frozen: the domain extras are not in uv.lock (they are optional
-      # and resolve differently per platform), so the lock cannot satisfy them.
-      - name: Install with all domain extras
-        run: uv sync --extra tests --extra all --python 3.12
-
-      - name: Versions
-        run: |
-          uv run python -V
-          # importlib.metadata, not `pkg.__version__` — atomap exposes no
-          # `__version__`. The point is "the extra installed and imports".
-          uv run python -c "import importlib.metadata as m; \
-            import exspy, kikuchipy, atomap; \
-            print('\n'.join(f'{p} {m.version(p)}' \
-              for p in ('exspy', 'kikuchipy', 'atomap')))"
-
-      - name: Run tests (extras present)
-        run: >
-          uv run pytest spyde/tests/migrated
-          ${{ matrix.group && format('--splits 2 --group {0} --durations-path spyde/tests/.test_durations', matrix.group) || '' }}
 
   # ── Renderer/main TypeScript typecheck ─────────────────────────────────────
   # Pure TS compile (tsc --noEmit) of the Electron main + renderer. No Python /
@@ -331,11 +292,8 @@ jobs:
           version: "0.10.11"
           enable-cache: true
 
-      # WITH the domain extras: the `requires_package:` gate hides the
-      # EELS/EBSD/atoms actions without them, so those specs cannot pass.
-      # NOT --frozen: the extras resolve per-platform (same as `test-extras`).
       - name: Pre-sync the Python backend env
-        run: uv sync --extra tests --extra all
+        run: uv sync --frozen --extra tests
 
       # Root install: the root lockfile is the authoritative one, and its
       # postinstall links electron/shell to the shell's TypeScript.

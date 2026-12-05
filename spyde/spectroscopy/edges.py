@@ -82,11 +82,11 @@ def is_eels(signal) -> bool:
     ``Signal1D``, with only a log line to say so.
 
     Falling back to the metadata string is what makes the missing-extra case
-    reachable. Otherwise a user who opens an EELS dataset without the ``eels``
-    extra sees no edge section and no explanation — the picker simply has
+    reachable. Otherwise a user who opens an EELS dataset without exspy
+    sees no edge section and no explanation — the picker simply has
     nothing in it, which is the failure mode this whole module exists to
     remove. With the fallback they get "EELS edges need exspy — pip install
-    "spyde[eels]"" exactly where they went looking for the edge.
+    exspy" exactly where they went looking for the edge.
     """
     if "EELS" in (getattr(signal, "_signal_type", "") or "").upper():
         return True

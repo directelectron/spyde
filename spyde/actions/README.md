@@ -41,10 +41,10 @@ reach `update_live_params`.
 YAML gate keys: `signal_types` / `exclude_signal_types` (match the signal's
 `_signal_type` string — covers lazy+eager), `signal_class` (isinstance),
 `requires_vectors` (hidden until `tree.diffraction_vectors` attaches),
-`requires_package` (a module name or list of them — hidden until the optional
-extra is installed; resolved with `find_spec`, so it never imports the package
+`requires_package` (a module name or list of them — hidden until the package
+is installed; resolved with `find_spec`, so it never imports the package
 and never pays its import cost. `install_hint(pkg)` gives the `pip install
-"spyde[eels]"` line. Add BOTH filter paths' gates — see below),
+<pkg>` line. Add BOTH filter paths' gates — see below),
 `plot_dim` (`[1, 2]`), `navigation` (navigator vs signal window), `toggle`,
 `submenu`/`subfunctions`, `parameters` (rendered by the Electron param panel;
 supports `type`, `default`, `min`/`max`/`step`, `options`, `tab`,

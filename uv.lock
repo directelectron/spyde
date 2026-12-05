@@ -2861,17 +2861,20 @@ name = "spyde"
 source = { editable = "." }
 dependencies = [
     { name = "anyplotlib" },
+    { name = "atomap" },
     { name = "bokeh" },
     { name = "dask" },
     { name = "de-ebsd" },
     { name = "de-shell" },
     { name = "distributed" },
     { name = "em-database", marker = "python_full_version >= '3.12'" },
+    { name = "exspy" },
     { name = "huggingface-hub" },
     { name = "hyperspy" },
     { name = "imagecodecs", version = "2026.3.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "imagecodecs", version = "2026.5.10", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "imageio-ffmpeg" },
+    { name = "kikuchipy" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "pillow" },
@@ -2889,26 +2892,12 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-all = [
-    { name = "atomap" },
-    { name = "exspy" },
-    { name = "kikuchipy" },
-]
-atoms = [
-    { name = "atomap" },
-]
 doc = [
     { name = "pydata-sphinx-theme" },
     { name = "sphinx", version = "9.0.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "sphinx", version = "9.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "sphinx-design" },
     { name = "sphinx-gallery" },
-]
-ebsd = [
-    { name = "kikuchipy" },
-]
-eels = [
-    { name = "exspy" },
 ]
 tests = [
     { name = "ase" },
@@ -2930,19 +2919,19 @@ tests = [
 requires-dist = [
     { name = "anyplotlib", specifier = ">=0.11.0" },
     { name = "ase", marker = "extra == 'tests'" },
-    { name = "atomap", marker = "extra == 'atoms'", specifier = ">=0.4.1" },
+    { name = "atomap", specifier = ">=0.4.1" },
     { name = "bokeh" },
     { name = "dask" },
     { name = "de-ebsd", specifier = ">=0.8.2" },
     { name = "de-shell", specifier = ">=0.5.1,<0.6" },
     { name = "distributed" },
     { name = "em-database", marker = "python_full_version >= '3.12'", specifier = ">=0.2.0" },
-    { name = "exspy", marker = "extra == 'eels'", specifier = ">=0.3.2" },
+    { name = "exspy", specifier = ">=0.3.2" },
     { name = "huggingface-hub" },
     { name = "hyperspy", git = "https://github.com/cssfrancis/hyperspy.git?rev=f314cf42aa16a06d82449cd8dc8c8f57df2e3e72" },
     { name = "imagecodecs" },
     { name = "imageio-ffmpeg" },
-    { name = "kikuchipy", marker = "extra == 'ebsd'", specifier = ">=0.11.0" },
+    { name = "kikuchipy", specifier = ">=0.11.0" },
     { name = "matplotlib" },
     { name = "numpy", specifier = ">=1.20.0" },
     { name = "pillow" },
@@ -2967,13 +2956,12 @@ requires-dist = [
     { name = "sphinx-design", marker = "extra == 'doc'" },
     { name = "sphinx-gallery", marker = "extra == 'doc'" },
     { name = "sphinx-gallery", marker = "extra == 'tests'" },
-    { name = "spyde", extras = ["atoms", "ebsd", "eels"], marker = "extra == 'all'" },
     { name = "sympy" },
     { name = "tifffile", marker = "extra == 'tests'" },
     { name = "torch", marker = "sys_platform != 'win32'" },
     { name = "torch", marker = "sys_platform == 'win32'", index = "https://download.pytorch.org/whl/cu124" },
 ]
-provides-extras = ["tests", "doc", "eels", "ebsd", "atoms", "all"]
+provides-extras = ["tests", "doc"]
 
 [[package]]
 name = "sqlalchemy"
