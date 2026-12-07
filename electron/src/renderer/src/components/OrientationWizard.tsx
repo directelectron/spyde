@@ -59,8 +59,10 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
   // The library builds off-thread; its reply is what ends "Generating library…".
   useWizardEvent('spyde:om_library_ready', windowId, (detail) => {
     if (detail.ok) {
+      // A note says a phase's symmetry was found from its atoms, not its file.
       setStatus(`Library ready (${Number(detail.n_templates ?? 0).toLocaleString()} templates) — `
-        + 'move the crosshair to refine, or Compute Map.')
+        + 'move the crosshair to refine, or Compute Map.'
+        + (detail.note ? ` ${String(detail.note)}.` : ''))
     } else {
       setLibReady(false)
       setTab('Library')

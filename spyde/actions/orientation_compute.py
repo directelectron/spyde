@@ -64,6 +64,13 @@ def generate_library_from_phases(phases, accelerating_voltage, resolution,
         )
         for phase in phases
     ]
+    # An empty rotation set makes diffsims reduce over nothing deep inside
+    # the simulation; name the phase instead.
+    for phase, rotation in zip(phases, rotations):
+        if rotation.size == 0:
+            raise ValueError(
+                f"no orientations to simulate for phase {phase.name!r} "
+                f"(point group {phase.point_group.name}) at {resolution}° resolution")
     return generator.calculate_diffraction2d(
         phases if len(phases) > 1 else phases[0],
         rotation=rotations if len(rotations) > 1 else rotations[0],
