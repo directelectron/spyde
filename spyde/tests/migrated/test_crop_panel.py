@@ -292,6 +292,97 @@ class TestResult:
         navigator = np.asarray(result.navigator_signals["base"][-1].data)
         assert np.array_equal(navigator, source_navigator[1:4, 2:6])
 
+    def test_a_detector_crop_still_slices_the_navigator(self, opened):
+        """Never recomputed: with the detector cut too, the navigator is the
+        source's (a sum over the whole detector), cut to the scan range."""
+        view = opened("4D")
+        source_navigator = np.asarray(
+            view.tree.navigator_signals["base"][-1].data).copy()
+        crop_set_range(view.session, view.plot, {"ranges": {
+            "nav0": (2, 6), "nav1": (1, 4), "sig0": (5, 25), "sig1": (3, 17)}})
+        crop_run(view.session, view.plot)
+        result = view.session.signal_trees[-1]
+        navigator = np.asarray(result.navigator_signals["base"][-1].data)
+        assert np.array_equal(navigator, source_navigator[1:4, 2:6])
+
+    def test_the_crop_reads_its_frames_through_the_sources_reader(self, opened):
+        """A lazy crop's frames come from the source's own reader, sliced in
+        numpy, not from its dask graph (which decodes the whole enclosing
+        source chunk per frame): the same path, and speed, as the source."""
+        from spyde.array_cache.nav_read import _reader_for
+        from spyde.array_cache.readers.source_view import SourceViewReader
+
+        view = opened("5D")
+        crop_set_range(view.session, view.plot, {"ranges": {
+            "nav2": (1, 3), "nav0": (2, 6), "nav1": (1, 4),
+            "sig0": (5, 25), "sig1": (3, 17)}})
+        crop_run(view.session, view.plot)
+        result = view.session.signal_trees[-1]
+        plot = next(p for p in view.session._plots
+                    if p.signal_tree is result and not p.is_navigator)
+        reader = _reader_for(plot, result.root, result.root.data)
+        assert isinstance(reader, SourceViewReader)
+        expected = np.asarray(result.root.data)
+        for index in [(0, 0, 0), (1, 2, 3), (1, 1, 2)]:
+            np.testing.assert_array_equal(reader.read_frame(index), expected[index])
+        np.testing.assert_array_equal(
+            reader.sum_points(np.array([[0, 0, 0], [1, 2, 3]])),
+            expected[0, 0, 0] + expected[1, 2, 3])
+
+    def test_a_node_switch_keeps_the_sources_reader_open(self, opened):
+        """The crop reads through its source's reader, which is not on the
+        crop's node chain; a node switch in the crop's window must keep it
+        open rather than close it under the crop."""
+        from spyde.array_cache.nav_read import _reader_for, retain_readers
+
+        view = opened("5D")
+        crop_set_range(view.session, view.plot, {"ranges": {"nav0": (2, 6), "sig0": (5, 25)}})
+        crop_run(view.session, view.plot)
+        result = view.session.signal_trees[-1]
+        plot = next(p for p in view.session._plots
+                    if p.signal_tree is result and not p.is_navigator)
+        reader = _reader_for(plot, result.root, result.root.data)
+        closed = []
+        reader.source_reader.close = lambda: closed.append(True)
+        retain_readers(plot, [result.root])
+        assert not closed
+        assert id(reader.view.source) in plot._local_transform_readers
+        retain_readers(plot, [])
+        assert closed, "dropping the crop closes the source reader it read through"
+
+    def test_a_cropped_frame_does_not_hold_the_whole_source_frame(self, opened):
+        from spyde.array_cache.nav_read import _reader_for
+
+        view = opened("5D")
+        crop_set_range(view.session, view.plot, {"ranges": {"sig0": (5, 25), "sig1": (3, 17)}})
+        crop_run(view.session, view.plot)
+        result = view.session.signal_trees[-1]
+        plot = next(p for p in view.session._plots
+                    if p.signal_tree is result and not p.is_navigator)
+        frame = _reader_for(plot, result.root, result.root.data).read_frame((0, 0, 0))
+        assert frame.base is None or frame.base.size == frame.size
+
+    def test_a_region_over_a_source_that_cannot_sum_goes_frame_by_frame(self, opened):
+        """A binary file's reader reads frames, it does not sum them: the
+        crop's region then declines, so the region takes the per-frame path
+        and its threaded, incremental integrator rather than a serial loop."""
+        from spyde.array_cache.nav_read import _reader_for
+
+        view = opened("5D")
+        crop_set_range(view.session, view.plot, {"ranges": {"nav0": (2, 6)}})
+        crop_run(view.session, view.plot)
+        result = view.session.signal_trees[-1]
+        plot = next(p for p in view.session._plots
+                    if p.signal_tree is result and not p.is_navigator)
+        reader = _reader_for(plot, result.root, result.root.data)
+
+        class FramesOnly:
+            def __init__(self, source):
+                self.read_frame = source.read_frame
+
+        reader.source_reader = FramesOnly(reader.source_reader)
+        assert reader.sum_points(np.array([[0, 0, 0], [1, 2, 1]])) is None
+
     def test_a_time_series_of_scans_keeps_both_navigators(self, opened):
         view = opened("5D")
         crop_set_range(view.session, view.plot, {"ranges": {
