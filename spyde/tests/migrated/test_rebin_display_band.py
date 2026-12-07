@@ -55,7 +55,8 @@ def test_a_node_of_the_same_size_keeps_the_zoom_and_derives_a_new_band():
         assert plot2d._tile_on
         assert plot2d._state["detail_region"] == [0, 512, 0, 512]
         assert plot2d._state["raw_min"] is None and plot2d._state["raw_max"] is None
-        plot.set_plot_state(plot.plot_state.current_signal)
+        from spyde.actions.lifecycle import show_tree_node
+        show_tree_node(plot, plot.signal_tree, plot.plot_state.current_signal)
         _settle(session, 6.0)
         assert plot2d._state["raw_max"] is not None
         assert plot2d._state["raw_min"] < plot2d._state["raw_max"]

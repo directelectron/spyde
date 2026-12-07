@@ -94,3 +94,52 @@ class TestEnqueuePaint:
         assert plot.current_data is frame, "current_data not set immediately"
         assert _wait(lambda: len(plot.painted) == 1)
         np.testing.assert_array_equal(plot.painted[0], frame)
+
+
+class TestANodeSwitchDropsTheOldNodesFrames:
+    """A frame read for the node a window showed before must never paint after
+    it changes node: it would fix the new node's tile band from the old node's
+    counts, the binned pattern drawn black. Frames carry the node generation
+    their read began in; a switch bumps it under the lock the painter paints
+    with."""
+
+    @staticmethod
+    def _plot():
+        plot = _RecorderPlot()
+        plot._paint_lock = threading.Lock()
+        plot._node_generation = 0
+        return plot
+
+    def test_a_frame_queued_before_the_switch_is_dropped(self):
+        painter = _NavPainter()
+        plot = self._plot()
+        with plot._paint_lock:          # the painter waits, as during a switch
+            painter.submit(plot, np.full((4, 4), 1.0), generation=0)
+            time.sleep(0.05)
+            plot._node_generation = 1
+        painter.submit(plot, np.full((4, 4), 2.0), generation=1)
+        assert _wait(lambda: len(plot.painted) == 1)
+        time.sleep(0.1)
+        assert [float(frame[0, 0]) for frame in plot.painted] == [2.0]
+
+    def test_a_frame_read_across_the_switch_is_not_queued(self):
+        from spyde.drawing.plots.plot import Plot
+        plot = self._plot()
+        read_began = plot._node_generation
+        plot._node_generation += 1      # the window changed node mid-read
+        Plot.enqueue_paint(plot, np.full((4, 4), 1.0), read_began)
+        time.sleep(0.1)
+        assert plot.painted == [] and plot.current_data is None
+
+    def test_the_switch_waits_for_a_paint_in_progress(self):
+        """The band is reset under the painter's lock, so never mid-paint."""
+        painter = _NavPainter()
+        plot = self._plot()
+        plot._paint_delay = 0.3
+        painter.submit(plot, np.zeros((4, 4)), generation=0)
+        assert _wait(lambda: plot._paint_lock.locked(), timeout=2.0)
+        started = time.perf_counter()
+        with plot._paint_lock:
+            waited = time.perf_counter() - started
+            painting = len(plot.painted)
+        assert painting == 1 and waited > 0.1

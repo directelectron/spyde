@@ -9,6 +9,7 @@ of its active PlotState.  Switching PlotStates may change the display type.
 """
 from __future__ import annotations
 
+import contextlib
 import time
 from math import floor, log10
 from multiprocessing.shared_memory import SharedMemory
@@ -57,7 +58,7 @@ class _NavPainter:
 
     def __init__(self) -> None:
         self._lock = _threading.Lock()
-        self._pending: "dict[int, tuple]" = {}   # id(plot) -> (plot, ndarray)
+        self._pending: "dict[int, tuple]" = {}   # id(plot) -> (plot, ndarray, generation)
         # Plots with overlay values staged and no base frame to carry them:
         # an overlay must reach anyplotlib on this thread whether or not the
         # navigator painted a frame for the same move.
@@ -67,10 +68,12 @@ class _NavPainter:
             target=self._run, name="nav-paint", daemon=True)
         self._thread.start()
 
-    def submit(self, plot, data) -> None:
-        """Queue (or replace) this plot's pending paint. Newest wins."""
+    def submit(self, plot, data, generation: int = 0) -> None:
+        """Queue (or replace) this plot's pending paint. Newest wins.
+        *generation* is the plot's node generation the frame was read for; a
+        frame read before the plot changed node is dropped, not painted."""
         with self._lock:
-            self._pending[id(plot)] = (plot, data)
+            self._pending[id(plot)] = (plot, data, generation)
         self._wake.set()
 
     def submit_overlays(self, plot) -> None:
@@ -90,18 +93,32 @@ class _NavPainter:
                 self._pending.clear()
                 self._overlay_plots.clear()
                 self._wake.clear()
-            for plot, data in jobs:
-                overlay_only.pop(id(plot), None)
-                try:
-                    plot.current_data = data
-                    plot.paint_pass(data)
-                except Exception as e:
-                    logger.debug("nav paint failed: %s", e)
+            for plot, data, generation in jobs:
+                with _paint_lock_of(plot):
+                    if generation != getattr(plot, "_node_generation", 0):
+                        # Read for the node the plot showed before: painting it
+                        # would fix the new node's tile band from the old
+                        # node's counts (see Plot.set_plot_state).
+                        continue
+                    overlay_only.pop(id(plot), None)
+                    try:
+                        plot.current_data = data
+                        plot.paint_pass(data)
+                    except Exception as e:
+                        logger.debug("nav paint failed: %s", e)
             for plot in overlay_only.values():
-                try:
-                    plot.paint_pass(None)
-                except Exception as e:
-                    logger.debug("overlay paint failed: %s", e)
+                with _paint_lock_of(plot):
+                    try:
+                        plot.paint_pass(None)
+                    except Exception as e:
+                        logger.debug("overlay paint failed: %s", e)
+
+
+def _paint_lock_of(plot):
+    """The lock a plot's paint and its node switch share, or none for a plot
+    built without one (a test double)."""
+    lock = getattr(plot, "_paint_lock", None)
+    return lock if lock is not None else contextlib.nullcontext()
 
 
 # One painter for the whole process — the single serial lane nav frames paint on.
@@ -354,6 +371,11 @@ class Plot:
         # can land between that check and the draw; without one lock around
         # both, the draw re-creates the groups the removal just dropped.
         self._overlay_lock = _threading.RLock()
+        # Bumped on every node switch, under _paint_lock, which the painter
+        # holds while it paints: a frame is stamped with the generation its
+        # read began in, and one from an older generation is never painted.
+        self._paint_lock = _threading.Lock()
+        self._node_generation = 0
 
         # anyplotlib figure + plot objects
         self._fig: apl.Figure | None = None
@@ -621,14 +643,21 @@ class Plot:
         if isinstance(data_or_future, np.ndarray):
             self.update()
 
-    def enqueue_paint(self, data: np.ndarray) -> None:
+    def enqueue_paint(self, data: np.ndarray, generation: "int | None" = None) -> None:
         """Paint an ndarray frame OFF the caller's thread via the serial newest-wins
         painter (see _NavPainter). Used by the nav dispatcher so a slow paint doesn't
         block reading the next slider position. current_data is set now (so a
         concurrent read sees the latest intent); the painter sets it again + paints.
-        Newest-wins: a frame superseded before it paints is dropped."""
+        Newest-wins: a frame superseded before it paints is dropped.
+
+        *generation* is ``_node_generation`` as it was when the frame's read
+        began (now, if not given); a frame read before a node switch is dropped."""
+        if generation is None:
+            generation = getattr(self, "_node_generation", 0)
+        if generation != getattr(self, "_node_generation", 0):
+            return
         self.current_data = data
-        _nav_painter.submit(self, data)
+        _nav_painter.submit(self, data, generation)
 
     def ensure_overlay_group(self, node, name: str, kind: str, style=None) -> None:
         """Create the anyplotlib primitive an overlay group draws with, once.
@@ -1720,7 +1749,18 @@ class Plot:
     def set_plot_state(self, signal) -> None:
         old_state = self.plot_state
         self.needs_auto_level = True
-        self._reset_tile_band(signal)
+        # Under the painter's lock, so the band is never reset mid-paint, and
+        # with a new generation, so no frame read for the old node paints after.
+        with self._paint_lock:
+            self._node_generation += 1
+            self._reset_tile_band(signal)
+        future = getattr(self, "_nav_future", None)
+        if future is not None:
+            try:
+                future.cancel()
+            except Exception:
+                pass
+            self._nav_future = None
         # The displayed node is changing. The old node's frames go (a frame is
         # ~0 ms to rebuild from a resident block), but the readers and decoded
         # blocks of the NEW node's ancestor chain stay: a mapped or rebinned node
