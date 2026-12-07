@@ -59,6 +59,12 @@ DEFAULTS: dict = dict(
     # (models/refine.py). BATCH-only (the preview has no neighbours) and
     # default-off until the eval benchmark says it should be on (plan Phase 3).
     persistence=False,
+    # Average each pattern with its 8 scan neighbors before detecting, for every
+    # method (find_vectors.chunk.average_scan_neighbors). Unlike the Gaussian
+    # `sigma`, the neural detector keeps it: the averaged patterns are still the
+    # single-frame disks it was trained on, only less noisy. Off by default — it
+    # smooths the strain map over 3 x 3 positions.
+    scan_average=False,
     beamstop_auto=False, beamstop_dilate=5, show_transform=False,
     # Move the result so the zero beam is the origin (see _auto_center).
     center_beam=True,
@@ -68,11 +74,11 @@ DEFAULTS: dict = dict(
 # beam: wide enough for any descan drift, narrow enough that a bright artefact
 # at the detector edge cannot win.
 _AUTO_CENTER_HALF_WIDTH = 0.25
-# ... and centers only when the candidate is clearly brighter than every other
-# vector (see vectors_center.beam_contrast): a hidden beam measures ~1.0–1.1.
-# Precession data, where the beam is only slightly the brightest (~1.3 on
-# zrnb_precipitate), falls below this too and is left for Center Zero Beam.
-_AUTO_CENTER_MIN_CONTRAST = 1.5
+# ... and only positions whose candidate is clearly brighter than every other
+# disk place the plane (see vectors_center.beam_standout): a hidden beam
+# measures ~1.0–1.1. Precession data, where the beam is only slightly the
+# brightest (~1.3 on zrnb_precipitate), falls below this too.
+_AUTO_CENTER_MIN_STANDOUT = 1.5
 
 # Per-method threshold default applied when the user switches method without
 # having explicitly set a threshold for it.
@@ -519,33 +525,28 @@ def _auto_center(signal, vecs, p: dict):
         return vecs, ("Vectors left uncentered: the beam stop hides the zero beam "
                       "— use Center Zero Beam to place it by hand")
 
-    from spyde.actions.vectors_center import (
-        beam_contrast, center_on_beam, detector_center,
-    )
+    from spyde.actions.vectors_center import center_on_beam, stands_out_at_enough
     sig_axes = list(getattr(vecs, "sig_axes", None) or signal.axes_manager.signal_axes)
     half_width_px = int(max(int(axis.size) for axis in sig_axes[:2])
                         * _AUTO_CENTER_HALF_WIDTH)
+    ny, nx = vecs.nav_shape
     try:
-        contrast = beam_contrast(vecs, detector_center(sig_axes),
-                                 half_width_px * abs(float(sig_axes[0].scale)))
-        if not contrast >= _AUTO_CENTER_MIN_CONTRAST:
-            return vecs, ("Vectors left uncentered: no vector stands out as the "
-                          "zero beam (a beam stop?) — use Center Zero Beam to "
-                          "place it by hand")
-        centered, shift, found = center_on_beam(vecs, sig_axes, half_width_px)
+        centered, shift, found = center_on_beam(
+            vecs, sig_axes, half_width_px, plane=True,
+            min_standout=_AUTO_CENTER_MIN_STANDOUT)
     except Exception as e:
         log.exception("centering the found vectors failed")
         return vecs, f"Vectors left uncentered: {e}"
-    if centered is None:
-        return vecs, ("Vectors left uncentered: no vector near the middle of the "
-                      "pattern to take as the zero beam")
+    if centered is None or not stands_out_at_enough(found, (ny, nx)):
+        return vecs, ("Vectors left uncentered: the zero beam stands out at too few "
+                      "positions (a beam stop?) — use Center Zero Beam to place it "
+                      "by hand")
     from spyde.drawing.plots.plot import _clean_units
     mean = np.nanmean(shift, axis=(0, 1))
-    ny, nx = vecs.nav_shape
     units = _clean_units(getattr(sig_axes[0], "units", ""))
-    return centered, (f"Zero beam centered (mean shift {mean[0]:+.3g}, "
-                     f"{mean[1]:+.3g} {units}, beam found at {found}/{ny * nx} "
-                     f"positions)")
+    return centered, (f"Zero beam centered on a plane through the {found}/{ny * nx} "
+                      f"positions where it stands out (mean shift {mean[0]:+.3g}, "
+                      f"{mean[1]:+.3g} {units})")
 
 
 def _finalize(tree, vecs, note: str | None = None) -> None:
