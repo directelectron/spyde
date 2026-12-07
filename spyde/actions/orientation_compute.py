@@ -370,6 +370,72 @@ def _chunk_ipf_rgb(result4: np.ndarray, template_quats: np.ndarray,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# GPU matching (pyxem's matcher on torch, spyde.external.pyxem)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Probed once per process: a failed CUDA initialisation does not fix itself
+# mid-run.
+_gpu_matching_state: dict = {"checked": False, "ok": False}
+_gpu_matching_lock = threading.Lock()
+
+
+def gpu_matching_available() -> bool:
+    """True when torch has a CUDA device in this process, so pyxem's matcher can
+    run on the GPU through :mod:`spyde.external.pyxem.torch_template_matching`."""
+    with _gpu_matching_lock:
+        if not _gpu_matching_state["checked"]:
+            ok = False
+            try:
+                from spyde.external.pyxem.torch_template_matching import cuda_device
+                ok = cuda_device() is not None
+            except Exception as e:
+                log.debug("[orientation] GPU matching unavailable: %s", e)
+            _gpu_matching_state["ok"] = bool(ok)
+            _gpu_matching_state["checked"] = True
+        return _gpu_matching_state["ok"]
+
+
+def _gpu_lane_allowed() -> bool:
+    """Whether THIS chunk task matches on the GPU — the same per-worker policy
+    (SPYDE_FV_GPU, default "one") that find_vectors' chunks and the lane split
+    in ``compute_dispatch.split_workers_for_gpu`` use, so the worker the
+    dispatcher treats as the GPU lane is the one that actually uses the GPU."""
+    from spyde.actions.find_vectors.gpu_runtime import _gpu_task_allowed
+    # Policy first: a CPU-lane worker never asks torch about CUDA.
+    return _gpu_task_allowed() and gpu_matching_available()
+
+
+def _match_patterns_gpu(block, cache, integrated, r_tmpl, theta_tmpl,
+                        int_templates, gamma, k) -> np.ndarray:
+    """pyxem's matcher on the GPU for every pattern of a (ny, nx, KY, KX) block.
+
+    Returns (ny, nx, k, 4) float64 rows exactly as ``_mixed_matching_lib_to_polar``
+    gives them on the CPU (in-plane angle still a bin index).
+
+    No ``PYXEM_LOCK``: that lock guards numba's CPU threading layer, and the
+    torch path runs no numba code.
+    """
+    from spyde.actions.find_vectors.gpu_runtime import _gpu_slots
+    from spyde.device_lock import accelerator_lock
+    from spyde.external.pyxem.torch_template_matching import (
+        cuda_device, index_cartesian_patterns,
+    )
+
+    ny, nx = block.shape[0], block.shape[1]
+    frames = np.asarray(block).reshape((ny * nx,) + tuple(block.shape[2:]))
+    device = cuda_device()
+    # Bounds how many chunks hold device memory at once (SPYDE_FV_GPU_CONC),
+    # shared with find_vectors so the two never oversubscribe one card.
+    with _gpu_slots(), accelerator_lock(device):
+        rows = index_cartesian_patterns(
+            frames, cache["factors"], cache["factors_slice"], cache["slices"],
+            cache["NR"], cache["NA"], integrated, r_tmpl, theta_tmpl, int_templates,
+            None, 1.0, k, gamma=gamma, device=device,
+        )
+    return rows.reshape(ny, nx, k, 4)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Chunk function (runs on workers)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -393,6 +459,11 @@ def _match_chunk(
     Returns (ny, nx, n_best, 4) float32 rows [lib_idx, corr, angle_deg,
     mirror] (pyxem OrientationMap layout, angle already in degrees).
 
+    On the GPU lane (see ``_gpu_lane_allowed``) the chunk goes through pyxem's
+    matcher on torch (``spyde.external.pyxem``), batched; everywhere else, and
+    if the device fails, through pyxem's numba CPU matcher one pattern at a
+    time under ``PYXEM_LOCK``.
+
     When shm_name is set, also writes this block's IPF RGB for the X, Y and
     Z directions into the live (nav_y, nav_x, 9) shared-memory buffer at the
     block's location so the GUI sees all three orientation maps paint in.
@@ -402,8 +473,12 @@ def _match_chunk(
     if block.size == 0:
         return np.empty((0, 0, n_best, 4), dtype=np.float32)
 
-    from pyxem.utils.indexation_utils import _mixed_matching_lib_to_polar
-    from pyxem.utils._azimuthal_integrations import _slice_radial_integrate
+    from spyde.external.pyxem.torch_template_matching import pyxem_original
+
+    # pyxem's own numba functions, even where spyde.external has bound the
+    # torch stand-ins into pyxem: this is the CPU lane and the GPU's fallback.
+    _mixed_matching_lib_to_polar = pyxem_original("_mixed_matching_lib_to_polar")
+    _slice_radial_integrate = pyxem_original("_slice_radial_integrate")
 
     slices = cache["slices"]
     factors = cache["factors"]
@@ -431,30 +506,45 @@ def _match_chunk(
     out = np.zeros((ny, nx, int(n_best), 4), dtype=np.float32)
     out[..., COL_MIRROR] = 1.0
 
-    for iy in range(ny):
-        for ix in range(nx):
-            pattern = np.asarray(block[iy, ix], dtype=float)
-            with PYXEM_LOCK:        # serialise pyxem's numba matcher (not thread-safe)
-                polar = _slice_radial_integrate(
-                    pattern, factors, factors_slice, slices, NR, NA, mean=True
-                )
-                polar = np.nan_to_num(polar ** gamma).T.astype(float)
-                result = _mixed_matching_lib_to_polar(
-                    polar,
-                    integrated_templates=integrated,
-                    r_templates=r_tmpl,
-                    theta_templates=theta_tmpl,
-                    intensities_templates=int_templates,
-                    n_keep=None, frac_keep=1.0, n_best=k, transpose=False,
-                )
-            rows = np.atleast_2d(result)[:k]
-            lib = rows[:, 0].astype(int)
-            if mask_idx is not None:
-                lib = mask_idx[lib]
-            out[iy, ix, :k, COL_LIB_IDX] = lib
-            out[iy, ix, :k, COL_CORR] = rows[:, 1]
-            out[iy, ix, :k, COL_ANGLE] = rows[:, 2] / NA * 360.0 - 180.0
-            out[iy, ix, :k, COL_MIRROR] = rows[:, 3]
+    rows = None
+    if _gpu_lane_allowed():
+        try:
+            rows = _match_patterns_gpu(
+                block, cache, integrated, r_tmpl, theta_tmpl, int_templates,
+                gamma, k,
+            )
+        except Exception as e:
+            # A device failure (out of memory, a lost context) must not lose
+            # the chunk: the CPU matcher gives the same answer, only slower.
+            log.warning("[orientation] GPU matching failed (%s: %s); "
+                        "matching this chunk on the CPU", type(e).__name__, e)
+    if rows is None:
+        rows = np.empty((ny, nx, k, 4))
+        for iy in range(ny):
+            for ix in range(nx):
+                pattern = np.asarray(block[iy, ix], dtype=float)
+                with PYXEM_LOCK:        # serialise pyxem's numba matcher (not thread-safe)
+                    polar = _slice_radial_integrate(
+                        pattern, factors, factors_slice, slices, NR, NA, mean=True
+                    )
+                    polar = np.nan_to_num(polar ** gamma).T.astype(float)
+                    result = _mixed_matching_lib_to_polar(
+                        polar,
+                        integrated_templates=integrated,
+                        r_templates=r_tmpl,
+                        theta_templates=theta_tmpl,
+                        intensities_templates=int_templates,
+                        n_keep=None, frac_keep=1.0, n_best=k, transpose=False,
+                    )
+                rows[iy, ix] = np.atleast_2d(result)[:k]
+
+    lib = rows[..., 0].astype(int)
+    if mask_idx is not None:
+        lib = mask_idx[lib]
+    out[:, :, :k, COL_LIB_IDX] = lib
+    out[:, :, :k, COL_CORR] = rows[..., 1]
+    out[:, :, :k, COL_ANGLE] = rows[..., 2] / NA * 360.0 - 180.0
+    out[:, :, :k, COL_MIRROR] = rows[..., 3]
 
     # ── Live IPF RGB preview (X | Y | Z stacked channel-wise) ────────────────
     if shm_name is not None and block_info and 0 in block_info:
@@ -607,7 +697,11 @@ def _do_compute_orientations(
             cache_arg = cache
         try:
             from spyde.compute_dispatch import split_workers_for_gpu, dispatch_chunks
-            gpu_addrs, cpu_addrs = split_workers_for_gpu(client)
+            # Split lanes only when the GPU worker will really match on the GPU
+            # (_match_chunk's _gpu_lane_allowed); a "GPU lane" running the CPU
+            # matcher just starves the other workers of chunks.
+            gpu_addrs, cpu_addrs = (split_workers_for_gpu(client)
+                                    if gpu_matching_available() else ([], []))
             if gpu_addrs and cpu_addrs:
                 result4 = dispatch_chunks(
                     client, _build(cache_arg), nav_dim, gpu_addrs, cpu_addrs,

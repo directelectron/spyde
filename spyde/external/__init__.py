@@ -66,6 +66,7 @@ _PATCH_SUBPACKAGES = (
     "spyde.external.emdatabase",
     "spyde.external.hyperspy",
     "spyde.external.numcodecs",
+    "spyde.external.pyxem",
     "spyde.external.rosettasciio",
 )
 
