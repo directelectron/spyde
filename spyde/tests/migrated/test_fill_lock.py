@@ -151,12 +151,11 @@ class TestEbsdIndexing:
                 pass
 
         monkeypatch.setattr(ebsd, "_nav_shape", lambda signal: (4, 5))
-        monkeypatch.setattr(ebsd, "_lazy_scan", lambda signal: None)
+        monkeypatch.setattr(ebsd, "_detector_shape", lambda signal: (1, 1))
+        monkeypatch.setattr(ebsd, "_scan_source",
+                            lambda signal: np.zeros((4, 5, 1, 1), np.float32))
         monkeypatch.setattr(ebsd, "_ProgressivePainter", _Painter)
-        monkeypatch.setattr(ebsd, "_packed_index_graph", lambda *a, **k: None)
-        monkeypatch.setattr(ebsd, "_compute_nav_chunks", compute)
-        monkeypatch.setattr(ebsd, "_adp_graph", lambda *a, **k: SimpleNamespace(
-            compute=lambda **k: np.zeros((4, 5), np.float32)))
+        monkeypatch.setattr(ebsd, "_index_blocks", compute)
         monkeypatch.setattr(ebsd, "_orientation_map", lambda *a, **k: "OM")
         monkeypatch.setattr(ebsd, "emit_error", lambda *a, **k: None)
 
@@ -171,10 +170,14 @@ class TestEbsdIndexing:
         session = stem_4d_dataset["window"]
         seen = {}
 
-        def compute(packed, stopped, **kw):
+        def compute(source, blocks, wiz, *, stopped, **kw):
+            import spyde.actions.ebsd_action as ebsd_mod
             seen["tree"] = session.signal_trees[-1]
             _assert_greyed(seen["tree"], "EBSD Indexing")
-            return np.zeros((4, 5, 5), np.float32)
+            fill = ebsd_mod._IndexFill((4, 5), 1)
+            fill.done[...] = True
+            fill.adp = np.zeros((4, 5), np.float32)
+            return fill
 
         ebsd, source, finalized = self._run(session, monkeypatch, compute)
         ebsd._run_indexing(session, source, SimpleNamespace(euler=None), keep=1,
@@ -190,7 +193,7 @@ class TestEbsdIndexing:
         session = stem_4d_dataset["window"]
         seen = {}
 
-        def compute(packed, stopped, **kw):
+        def compute(source, blocks, wiz, *, stopped, **kw):
             seen["tree"] = session.signal_trees[-1]
             raise RuntimeError("boom")
 
@@ -206,10 +209,11 @@ class TestEbsdIndexing:
         session = stem_4d_dataset["window"]
         seen = {}
 
-        def compute(packed, stopped, **kw):
+        def compute(source, blocks, wiz, *, stopped, **kw):
+            import spyde.actions.ebsd_action as ebsd_mod
             seen["tree"] = session.signal_trees[-1]
             stopped[0] = True
-            return None
+            return ebsd_mod._IndexFill((4, 5), 1)      # stopped before a block
 
         ebsd, source, finalized = self._run(session, monkeypatch, compute)
         assert ebsd._run_indexing(session, source, SimpleNamespace(euler=None), keep=1,
