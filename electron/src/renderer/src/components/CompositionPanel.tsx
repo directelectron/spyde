@@ -25,17 +25,25 @@ interface Props {
   sendAction: (action: string, payload?: Record<string, unknown>, windowId?: number) => void
 }
 
+// One empty list for every render without a composition, so the effect that
+// depends on the phases does not run on every render.
+const NO_PHASES: Composition['phases'] = []
+
 export function CompositionPanel({ activeId, composition, sendAction }: Props) {
   // The phase the popout opens on, or null while it is closed.
   const [editing, setEditing] = React.useState<string | null>(null)
   const [open, setOpen] = React.useState<string[]>([])
   const { state, iframeRefs, replayState } = useSpyDE()
-  const phases = composition?.phases ?? []
+  const phases = composition?.phases ?? NO_PHASES
   const sectionRef = React.useRef<HTMLDivElement | null>(null)
 
-  // A phase that left the sample takes its viewer with it.
+  // A phase that left the sample takes its viewer with it. The same array is
+  // kept when none did: a new one is a new state, and so another render.
   React.useEffect(() => {
-    setOpen(ids => ids.filter(id => phases.some(phase => phase.id === id)))
+    setOpen(ids => {
+      const kept = ids.filter(id => phases.some(phase => phase.id === id))
+      return kept.length === ids.length ? ids : kept
+    })
   }, [phases])
 
   const toggleViewer = (phaseId: string) => {

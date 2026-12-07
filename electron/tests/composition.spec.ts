@@ -23,6 +23,18 @@ test.beforeAll(async () => {
     env: { ...process.env, SPYDE_NO_DASK: '1' },
   })
   page = await app.firstWindow()
+  // Count React commits through the devtools hook, which React reports to in a
+  // production build too: a render loop shows as commits while nothing happens.
+  await app.context().addInitScript(() => {
+    const counter = window as unknown as { __commits: number, __REACT_DEVTOOLS_GLOBAL_HOOK__: unknown }
+    counter.__commits = 0
+    counter.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      isDisabled: false, supportsFiber: true, renderers: new Map(),
+      inject: () => 1, checkDCE: () => {}, onCommitFiberUnmount: () => {},
+      onPostCommitFiberRoot: () => {}, onScheduleFiberRoot: () => {},
+      onCommitFiberRoot: () => { counter.__commits += 1 },
+    }
+  })
   await page.waitForLoadState('domcontentloaded')
 })
 test.afterAll(async () => { await app?.close() })
@@ -412,4 +424,31 @@ test('with phases, the add tile opens a new phase and the dock opens the one to 
   await expect(page.getByTestId('phase-btn-1')).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('phase-1-structure-row')).toHaveAttribute('data-defined', 'false')
   await page.getByTestId('ptable-close').click()
+})
+
+/** React commits made over *milliseconds* of doing nothing. */
+async function idleCommits(milliseconds = 1000) {
+  const commits = () => page.evaluate(() => (window as unknown as { __commits: number }).__commits)
+  const before = await commits()
+  await page.waitForTimeout(milliseconds)
+  return (await commits()) - before
+}
+
+test('the dock does not re-render in a loop, with or without phases', async () => {
+  await aSignalWindow()
+  // The hook is installed, or this test proves nothing.
+  expect(await page.evaluate(() => (window as unknown as { __commits: number }).__commits))
+    .toBeGreaterThan(0)
+  // A window the backend has sent no composition for yet.
+  await page.waitForTimeout(300)
+  expect(await idleCommits()).toBeLessThan(10)
+
+  await phasesEcho([
+    { id: 'niobium', elements: ['Nb'], cif_path: 'C:/cif/Nb.cif', label: 'Nb' },
+    { id: 'copper', elements: ['Cu'], cif_path: 'C:/cif/Cu.cif', label: 'Cu' },
+    { id: 'oxide', elements: ['Cu', 'O'] },
+  ])
+  await expect(page.getByTestId('composition-structure-1')).toContainText('Cu')
+  await page.waitForTimeout(300)
+  expect(await idleCommits()).toBeLessThan(10)
 })
