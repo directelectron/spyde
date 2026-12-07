@@ -1,0 +1,1 @@
+Workspaces: tabs, in a bar under the title bar, that each hold their own datasets, windows and console, so separate analyses stay apart in one session. Ctrl+T opens a new one, Ctrl+Tab and Ctrl+Shift+Tab switch, double-click renames, and closing a workspace closes its data. The compute cluster, GPU, settings, recent files and the report are shared.

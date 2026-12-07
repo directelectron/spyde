@@ -1,5 +1,5 @@
 import React from 'react'
-import { useSpyDE } from '../kernel/SpyDEContext'
+import { useSpyDE, windowsOfActiveWorkspace } from '../kernel/SpyDEContext'
 import { DaskMonitor } from './DaskMonitor'
 
 // One-time keyframes for the loading spinner (renderer has no global CSS file).
@@ -15,7 +15,7 @@ export function StatusBar({ logOpen, onToggleLog }: {
   onToggleLog?: () => void
 }) {
   const { state, openStackDialog, tileWindowsRef } = useSpyDE()
-  const hasWindows = Array.from(state.windows.values()).some(w => w.visible)
+  const hasWindows = windowsOfActiveWorkspace(state).some(w => w.visible)
   // Badge unseen warnings/errors so problems are noticeable while the log is hidden.
   // Memoised: this bar re-renders on every context change (window moves, status
   // text, dask ticks), and the scan is over the whole 1000-record log buffer.

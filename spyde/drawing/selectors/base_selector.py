@@ -114,6 +114,10 @@ class _NavDispatcher:
                 finally:
                     with self._lock:
                         self._running -= 1
+            # This thread outlives every selector. Holding the last batch while
+            # it waits would keep a closed window, and its whole dataset, alive
+            # until the next navigator move anywhere.
+            jobs = selector = kwargs = None
 
 
 # One dispatcher for the whole process — the single serial lane all navigator

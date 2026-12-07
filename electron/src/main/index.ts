@@ -290,6 +290,19 @@ function createWindow(): BrowserWindow {
   // Help → Record Screen: this window records itself, with no source picker.
   registerScreenRecorder(win)
 
+  // Workspace keys. Caught here rather than in the page because a figure's
+  // iframe swallows key events while it has focus; prevented so the page never
+  // sees them too.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.alt) return
+    let command: string | null = null
+    if (input.control && input.key === 'Tab') command = input.shift ? 'previous' : 'next'
+    else if ((input.control || input.meta) && !input.shift && input.key.toLowerCase() === 't') command = 'new'
+    if (command === null) return
+    event.preventDefault()
+    win?.webContents.send('spyde:workspace_command', command)
+  })
+
   // Once the renderer frame has loaded (and its ipcRenderer listener is live),
   // flush any messages the backend emitted during startup. A fresh reload resets
   // the gate so buffered messages aren't sent to a frame that's tearing down.

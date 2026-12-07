@@ -656,7 +656,7 @@ class ReportManager:
         # _edit_wiring keep-alive list so nothing is GC'd (dropped on next rebuild).
         if interactive:
             self._wire_selection_handlers(cell.id, fig)
-        wid = self.session.next_window_id()
+        wid = self.session.next_window_id(in_workspace=False)
         ctrl = ReportFigureController(self.session, self, cell.id, wid, fig=fig)
         reg = getattr(self.session, "register_window_controller", None)
         if reg is not None:
@@ -682,7 +682,7 @@ class ReportManager:
         fig_id, html = explorer
         self._edit_wiring.pop(cell.id, None)
         self._ann_widgets.pop(cell.id, None)
-        wid = self.session.next_window_id()
+        wid = self.session.next_window_id(in_workspace=False)
         self._window_by_cell[cell.id] = int(wid)
         self._offline.discard(cell.id)
         ipc.emit({

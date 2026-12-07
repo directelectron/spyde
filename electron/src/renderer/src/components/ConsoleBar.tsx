@@ -209,6 +209,14 @@ export function ConsoleBar() {
 
   // Collapse the traceback panel whenever a new result comes in.
   useEffect(() => { setTracebackOpen(false) }, [lastResult?.execId])
+  // Another workspace, another console: a cell left running in the tab just
+  // left will never answer this one, and its preview and completions are not
+  // this tab's.
+  useEffect(() => {
+    setBusy(false)
+    setCompletions(null)
+    setPreviewContent(null)
+  }, [state.activeWorkspaceId])
 
   // Keep the overlay's horizontal offset locked to the input's scrollLeft. Read
   // inside rAF because the browser autoscrolls the caret AFTER the event that
