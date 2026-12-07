@@ -107,7 +107,7 @@ def default_device() -> str:
     smallest Apple GPU, which is the pessimistic end of the range; a Pro/Max/
     Ultra part carries the same per-launch cost against 2-8x the GPU compute.
     EBSD indexing, which IS one big matmul, already crosses over on this same
-    laptop (``spyde/ebsd/_device.py``) — the difference is the workload, not the
+    laptop (``de_ebsd/pipeline/ebsd/_device.py``) — the difference is the workload, not the
     backend.
 
     Hence: prefer the accelerator and let anyone measure their own box with
