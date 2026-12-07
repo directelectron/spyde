@@ -440,3 +440,46 @@ class TestResolveQuaternions:
         out = resolve_quaternions(rows, quats)
         mis = _misorientation_deg(out[0], quats[idx], phase)
         assert mis < 1e-3
+
+
+class TestPolarGeometry:
+
+    def test_polar_geometry_is_remembered_per_detector(self):
+        """The polar geometry is built once per detector geometry and handed
+        back for a signal with the same axes; a different scale builds anew."""
+        from spyde.actions.orientation_compute import polar_geometry
+
+        def signal(scale):
+            s = hs.signals.Signal2D(np.zeros((24, 24), dtype=np.float32))
+            s.set_signal_type("electron_diffraction")
+            for ax in s.axes_manager.signal_axes:
+                ax.scale = scale
+                ax.units = "A^-1"
+            s.calibration.center = None
+            return s
+
+        first = polar_geometry(signal(0.05), 10, 36)
+        again = polar_geometry(signal(0.05), 10, 36)
+        other = polar_geometry(signal(0.06), 10, 36)
+        assert again is first
+        assert other is not first
+        expected = signal(0.06).calibration.get_slices2d(10, 36)
+        for got, want in zip(other[:3], expected[:3]):
+            np.testing.assert_array_equal(got, want)
+
+
+class TestChunking:
+
+    def test_split_chunks_only_splits(self):
+        """Stored chunks are split into near-equal pieces of at most the
+        target, never merged or shifted: every piece lies inside one stored
+        chunk."""
+        from spyde.actions.orientation_compute import _split_chunks
+        assert _split_chunks((32, 32, 32, 32), 16) == (16,) * 8
+        assert _split_chunks((10,), 16) == (10,)
+        assert _split_chunks((33, 7), 16) == (11, 11, 11, 7)
+        stored = (32, 20, 31)
+        pieces = _split_chunks(stored, 16)
+        assert sum(pieces) == sum(stored) and max(pieces) <= 16
+        edges = set(np.cumsum(pieces))
+        assert set(np.cumsum(stored)) <= edges
