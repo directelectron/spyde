@@ -100,7 +100,8 @@ from spyde.actions import dpc_display as _display
 from spyde.actions.context import current_signal as _current_signal
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from de_shell.actions.wizard import WizardController
-from de_shell.ipc import emit, emit_error, emit_progress, emit_status
+from de_shell.ipc import emit, emit_progress, emit_status
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 

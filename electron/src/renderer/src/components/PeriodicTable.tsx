@@ -20,6 +20,7 @@
  * search uses the selected phase's non-trace elements only.
  */
 import React from 'react'
+import { CopyableError } from './CopyableError'
 import { createPortal } from 'react-dom'
 import type { SamplePhase } from '../kernel/SpyDEContext'
 import { useCifRecents, RecentCifs, fileName } from './CifRecents'
@@ -86,7 +87,7 @@ const CAT_COLOR: Record<Cat, string> = {
   metalloid: '#a6e3a1', nonmetal: '#f9e2af', halogen: '#cba6f7', noble: '#74c7ec',
   lanth: '#f5c2e7', act: '#eba0ac',
 }
-const colorOf = (symbol: string) =>
+export const colorOf = (symbol: string) =>
   CAT_COLOR[ELEMENTS.find(element => element.sym === symbol)?.cat ?? 'tm']
 
 // ── how a phase reads wherever it is listed ──────────────────────────────────
@@ -98,11 +99,28 @@ export const majorElements = (phase: SamplePhase) =>
 export const structureName = (phase: SamplePhase) =>
   phase.label ?? (phase.cifPath ? fileName(phase.cifPath) : 'no structure')
 
-/** Green once a phase has a structure, greyed while it has none. Callers add
- *  their own size. */
+const DEFINED = '#a6e3a1'
+const NEEDS_STRUCTURE = '#fab387'
+
+/** Green once a phase has a structure, amber while it still needs one. Callers
+ *  add their own size. */
 export const structureTone = (phase: SamplePhase): React.CSSProperties => (phase.cifPath
-  ? { color: '#a6e3a1', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
-  : { color: '#6c7086', fontStyle: 'italic' })
+  ? { color: DEFINED, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+  : { color: NEEDS_STRUCTURE, fontStyle: 'italic' })
+
+/** A phase's state at a glance, wherever it is listed: a filled green dot once
+ *  it has a structure, an amber ring while it still needs one. */
+export function PhaseMark({ defined, size = 8 }: { defined: boolean, size?: number }) {
+  return (
+    <span data-testid="phase-mark" data-defined={defined ? 'true' : 'false'}
+      aria-label={defined ? 'has a structure' : 'needs a structure'}
+      style={{
+        width: size, height: size, borderRadius: '50%', flex: '0 0 auto', boxSizing: 'border-box',
+        display: 'inline-block',
+        ...(defined ? { background: DEFINED } : { border: `2px solid ${NEEDS_STRUCTURE}` }),
+      }} />
+  )
+}
 
 interface CodResult {
   id: string; formula: string; phase: string; sg: string
@@ -118,25 +136,31 @@ interface Props {
   phases: SamplePhase[]
   sendAction: SendAction
   onClose: () => void
+  /** The phase to open on; an id no phase has opens on a new phase. The first
+   *  phase when left out. */
+  initialPhaseId?: string
 }
 
 const formatNumber = (value: number | null) =>
   (value == null ? '–' : (Math.round(value * 1000) / 1000).toString())
-const newPhaseId = () => Math.random().toString(36).slice(2, 14)
+export const newPhaseId = () => Math.random().toString(36).slice(2, 14)
 
-export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) {
+export function PeriodicTable({ windowId, phases, sendAction, onClose, initialPhaseId }: Props) {
   // The phase the table edits. An id no phase has yet is the phase the next
   // edit creates, shown after the others.
-  const [selectedId, setSelectedId] = React.useState(() => phases[0]?.id ?? newPhaseId())
+  const [selectedId, setSelectedId] = React.useState(
+    () => initialPhaseId ?? phases[0]?.id ?? newPhaseId())
   const selectedIndex = phases.findIndex(phase => phase.id === selectedId)
   const phase: SamplePhase | undefined = phases[selectedIndex]
   const position = selectedIndex >= 0 ? selectedIndex : phases.length
   const elements = phase?.elements ?? []
   const major = phase ? majorElements(phase) : []
   const elsewhere = new Set(phases.flatMap(other => (other === phase ? [] : other.elements)))
+  const needsStructure = !phase?.cifPath
 
   const [codResults, setCodResults] = React.useState<CodResult[]>([])
   const [codNote, setCodNote] = React.useState('')
+  const [codError, setCodError] = React.useState<{ message: string; details: string | null } | null>(null)
   const [searching, setSearching] = React.useState<string | null>(null)
   const { recents, remember } = useCifRecents()
   const act = (action: string, payload: Record<string, unknown>) =>
@@ -150,7 +174,8 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
     const onResults = (event: Event) => {
       const detail = (event as CustomEvent).detail as {
         window_id?: number; phase?: string
-        results?: CodResult[]; error?: string | null; elements?: string[]
+        results?: CodResult[]; error?: string | null; details?: string | null
+        elements?: string[]
       }
       if (detail.window_id != null && detail.window_id !== windowId) return
       // Only the phase that asked: a late reply for another must not replace
@@ -158,6 +183,7 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
       if (detail.phase !== searching) return
       const formula = (detail.elements ?? []).join('-')
       setCodResults(detail.results ?? [])
+      setCodError(detail.error ? { message: detail.error, details: detail.details ?? null } : null)
       setCodNote(detail.error ?? (detail.results?.length
         ? `${detail.results.length} structure(s) for ${formula}`
         : `No structures for ${formula} — COD matches the elements exactly.`))
@@ -196,9 +222,11 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
           {phases.map((listed, index) => (
             <button key={listed.id} data-testid={`phase-btn-${index}`}
               data-active={listed === phase ? 'true' : undefined}
-              title={structureName(listed)}
+              data-defined={listed.cifPath ? 'true' : 'false'}
+              title={listed.cifPath ? structureName(listed) : 'Needs a structure'}
               style={listed === phase ? S.phaseButtonOn : S.phaseButton}
               onClick={() => select(listed.id)}>
+              <PhaseMark defined={!!listed.cifPath} />
               Phase {index + 1}
             </button>
           ))}
@@ -213,7 +241,8 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
             )
             : (
               <button data-testid={`phase-btn-${position}`} data-active="true"
-                title="new phase" style={S.phaseButtonOn}>
+                data-defined="false" title="New phase" style={S.phaseButtonOn}>
+                <PhaseMark defined={false} />
                 Phase {position + 1}
               </button>
             )}
@@ -283,12 +312,18 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
                 onClick={evenPercentages}>Even %</button>
             )}
           </div>
-          <div style={S.structureRow}>
+          {/* Ringed in amber until the phase has a structure: that is what is
+              left to do, and the controls that do it are right here. */}
+          <div style={needsStructure ? S.structureRowNeeded : S.structureRow}
+            data-testid={`phase-${position}-structure-row`}
+            data-defined={needsStructure ? 'false' : 'true'}>
+            <PhaseMark defined={!needsStructure} />
             <span style={{ ...S.structure, ...(phase ? structureTone(phase) : S.noStructure) }}
               data-testid={`phase-${position}-structure`} title={phase?.cifPath ?? undefined}>
               {phase ? structureName(phase) : 'no structure'}
             </span>
-            <button data-testid={`phase-${position}-cif`} style={S.ghost}
+            <button data-testid={`phase-${position}-cif`}
+              style={needsStructure ? S.ghostNeeded : S.ghost}
               onClick={async () => {
                 const path = await window.electron.pickFile(
                   { name: 'Crystal (.cif)', extensions: ['cif'] })
@@ -300,7 +335,7 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
                 ? `Search COD for ${major.join('-')} structures`
                 : 'Give this phase a non-trace element first'}
               onClick={() => {
-                setSearching(selectedId); setCodResults([]); setCodNote('Searching COD…')
+                setSearching(selectedId); setCodResults([]); setCodError(null); setCodNote('Searching COD…')
                 act('cod_search', {})
               }}>Search COD</button>
             {phase && (
@@ -314,7 +349,10 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
             exclude={phase?.cifPath ? [phase.cifPath] : []} onPick={setStructure} />
           {searching === selectedId && (
             <div style={S.codBox} data-testid={`phase-${position}-cod-results`}>
-              {codNote && <div style={S.hint}>{codNote}</div>}
+              {codError && codError.message === codNote
+                ? <CopyableError testid="cod-error" message={codError.message}
+                    details={codError.details} style={S.hint} />
+                : codNote && <div style={S.hint}>{codNote}</div>}
               {codResults.map(result => (
                 <button key={result.id} data-testid={`cod-row-${result.id}`} style={S.codRow}
                   title={`COD ${result.id}`}
@@ -362,12 +400,14 @@ const S: Record<string, React.CSSProperties> = {
 
   strip: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
   phaseButton: {
+    display: 'flex', alignItems: 'center', gap: 5,
     background: '#11111b', border: '1px solid #313244', color: '#cdd6f4',
-    cursor: 'pointer', fontSize: 10, fontWeight: 600, padding: '2px 9px', borderRadius: 10,
+    cursor: 'pointer', fontSize: 10, fontWeight: 600, padding: '2px 9px 2px 6px', borderRadius: 10,
   },
   phaseButtonOn: {
-    background: '#89b4fa', border: '1px solid #89b4fa', color: '#11111b',
-    cursor: 'pointer', fontSize: 10, fontWeight: 700, padding: '2px 9px', borderRadius: 10,
+    display: 'flex', alignItems: 'center', gap: 5,
+    background: '#313244', border: '1px solid #89b4fa', color: '#cdd6f4',
+    cursor: 'pointer', fontSize: 10, fontWeight: 700, padding: '2px 9px 2px 6px', borderRadius: 10,
   },
   addPhase: {
     background: 'none', border: '1px dashed #585b70', color: '#cba6f7',
@@ -413,12 +453,24 @@ const S: Record<string, React.CSSProperties> = {
     fontSize: 9, fontWeight: 600, padding: '1px 5px', borderRadius: 8,
   },
   hint: { color: '#6c7086', fontSize: 11 },
-  structureRow: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  structureRow: {
+    display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap',
+    border: '1px solid transparent', borderRadius: 6, padding: '3px 6px',
+  },
+  structureRowNeeded: {
+    display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap',
+    border: `1px dashed ${NEEDS_STRUCTURE}`, borderRadius: 6, padding: '3px 6px',
+    background: 'rgba(250,179,135,0.06)',
+  },
   structure: { flex: 1, fontSize: 11, minWidth: 80 },
   noStructure: { color: '#6c7086', fontStyle: 'italic' },
   ghost: {
     background: 'none', border: '1px solid #313244', color: '#a6adc8',
     cursor: 'pointer', fontSize: 11, padding: '3px 9px', borderRadius: 6,
+  },
+  ghostNeeded: {
+    background: 'none', border: `1px solid ${NEEDS_STRUCTURE}`, color: NEEDS_STRUCTURE,
+    cursor: 'pointer', fontSize: 11, fontWeight: 600, padding: '3px 9px', borderRadius: 6,
   },
   remove: {
     background: 'none', border: '1px solid #45475a', color: '#f38ba8',

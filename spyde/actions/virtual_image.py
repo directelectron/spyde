@@ -234,7 +234,8 @@ def vi_commit(session, plot, payload) -> None:
     standard Commit door (same pattern as strain). The live VI window + ROI
     stay open for further tuning; the committed tree is an independent
     snapshot that survives deselecting the action."""
-    from de_shell.ipc import emit_error, emit_status
+    from de_shell.ipc import emit_status
+    from spyde.backend.error_details import emit_error
 
     name = (payload or {}).get("name")
     src_wid = (payload or {}).get("window_id")

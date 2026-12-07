@@ -23,6 +23,11 @@ contextBridge.exposeInMainWorld('electron', {
   /** Window tile command from menu. Returns an unsubscribe fn. */
   onTile: (cb: () => void) => onEvent('spyde:tile', cb),
 
+  /** A workspace key (Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+T): 'next' | 'previous'
+   *  | 'new'. Returns an unsubscribe fn. */
+  onWorkspaceCommand: (cb: (command: string) => void) =>
+    onEvent<[string]>('spyde:workspace_command', cb),
+
   /** Open Dask dashboard command from menu. Returns an unsubscribe fn. */
   onOpenDashboard: (cb: () => void) => onEvent('spyde:open_dashboard', cb),
 

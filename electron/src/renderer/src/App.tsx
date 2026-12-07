@@ -17,6 +17,7 @@ import { GpuHelpGate } from './components/GpuHelpGate'
 import { ReportProblemGate } from './components/ReportProblemGate'
 import { UpdateCard } from './components/UpdateCard'
 import { MenuBar } from './components/MenuBar'
+import { WorkspaceTabs } from './components/WorkspaceTabs'
 import { DownloadToasts } from './components/DownloadToasts'
 import { PresentGate } from './components/PresentGate'
 import { MovieGate } from './components/MovieGate'
@@ -64,6 +65,7 @@ export function App() {
           onStartGuide={(g) => setTour(g)}
           onShowInfo={(g) => setInfoGuide(g)}
         />
+        <WorkspaceTabs />
         <div style={styles.body}>
           <MDIArea />
           {sidebarOpen && (

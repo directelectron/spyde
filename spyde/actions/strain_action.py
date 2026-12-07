@@ -688,7 +688,8 @@ def strain_open(session, plot, payload) -> None:
     The initial full-field fit (compute_strain_field) is a per-pixel scipy loop
     — run it on a worker thread and build/emit the window back on the main
     thread, so opening the action doesn't freeze the UI."""
-    from de_shell.ipc import emit_error, emit_status
+    from de_shell.ipc import emit_status
+    from spyde.backend.error_details import emit_error
     from spyde.actions.lifecycle import resolve_vectors, wait_for_vectors
     from spyde.actions.strain_mapping import compute_strain_field
     from spyde.actions.strain_display import build_strain_figure
@@ -812,7 +813,8 @@ def strain_set_rotation(session, plot, payload) -> None:
     ``strain_rotation`` message carrying ``dpc_sources``); ``from_dpc`` — an
     index into that list — takes that run's angle and handedness, and the
     same message tells the caret what the map is now drawn with."""
-    from de_shell.ipc import emit_error, emit_status
+    from de_shell.ipc import emit_status
+    from spyde.backend.error_details import emit_error
     ctrl = _ctrl_for(session, plot, payload)
     if ctrl is None:
         return
@@ -859,7 +861,7 @@ def strain_set_method(session, plot, payload) -> None:
             from spyde.crystal_phase import phase_from_cif
             ctrl.set_cif_reference(phase_from_cif(cif_path))
         except Exception as e:
-            from de_shell.ipc import emit_error
+            from spyde.backend.error_details import emit_error
             emit_error(f"Strain CIF reference failed: {e}")
     else:
         ry, rx = ctrl.ref_yx
@@ -888,7 +890,7 @@ def strain_commit(session, plot, payload) -> None:
     """Submit: freeze the current strain field as a new SignalTree."""
     ctrl = _ctrl_for(session, plot, payload)
     if ctrl is None:
-        from de_shell.ipc import emit_error
+        from spyde.backend.error_details import emit_error
         emit_error("No live strain field to submit.")
         return
     ctrl.commit()

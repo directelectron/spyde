@@ -36,7 +36,8 @@ import numpy as np
 
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from de_shell.actions.wizard import WizardController
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -217,33 +218,13 @@ def _detector_shape(signal) -> tuple[int, int]:
     return (int(axes[1].size), int(axes[0].size))
 
 
-def _stamped(signal, key, default=None):
-    """A value stamped on synthetic data by ``spyde.data.synthetic``, if any.
-
-    The bundled EBSD scan records the projection centre it was rendered with,
-    so the wizard can open already pointing at the right geometry instead of
-    making the user guess a PC before anything can possibly line up.
-    """
-    try:
-        rec = signal.metadata.get_item("Spyde.synthetic")
-    except Exception:
-        return default
-    if rec is None:
-        return default
-    try:
-        val = rec[key] if not hasattr(rec, "get") else rec.get(key, default)
-    except Exception:
-        return default
-    return default if val is None else val
-
-
 def _resolve_pc(signal, payload) -> tuple[float, float, float]:
-    """The projection centre: explicit payload values win, else the stamp on
-    the data, else the centred default."""
-    stamp = _stamped(signal, "pc")
-    base = ([float(v) for v in np.asarray(stamp, float).reshape(3)]
-            if stamp is not None
-            else [DEFAULTS["pc_x"], DEFAULTS["pc_y"], DEFAULTS["pc_z"]])
+    """The projection centre: explicit payload values win, else the one the
+    scan records (:func:`spyde.actions.pattern_center.read`, which Plot Control
+    edits), else the default."""
+    from spyde.actions import pattern_center
+
+    base = list(pattern_center.read(signal))
     for i, key in enumerate(("pc_x", "pc_y", "pc_z")):
         if payload.get(key) is not None:
             base[i] = float(payload[key])
@@ -525,6 +506,13 @@ def ebsd_refine(session, plot, payload) -> None:
                                         "pc_z": wiz.pc[2]}, **payload})
         wiz.pc = pc
         params["pc"] = pc
+        # Recorded on the scan, so Plot Control's row and the strain wizard
+        # read the pattern center the bands were just lined up with.
+        from spyde.actions import pattern_center
+        pattern_center.write_tree(tree, dict(zip(pattern_center.FIELDS, pc)))
+        emit_axes = getattr(session, "_emit_axes", None)
+        if emit_axes is not None:
+            emit_axes(tree)
 
     def _work():
         from spyde.actions.ebsd_overlay import set_ebsd_refine_params

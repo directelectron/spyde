@@ -27,6 +27,7 @@ import logging
 import numpy as np
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -170,13 +171,13 @@ def overlay_add(session, plot, payload) -> None:
     tiled target; refuses source IS target. Seeds the layer with the source's
     CURRENT frame and emits ``layers_state``."""
     if plot is None:
-        ipc.emit_error("overlay_add: target window not found.")
+        emit_error("overlay_add: target window not found.")
         return
     source_window_id = payload.get("source_window_id")
     source = (session._plot_by_window_id(int(source_window_id))
               if source_window_id is not None else None)
     if source is None:
-        ipc.emit_error("overlay_add: source window not found.")
+        emit_error("overlay_add: source window not found.")
         return
     if source is plot:
         ipc.emit_status("Cannot layer a window onto itself.")
@@ -228,7 +229,7 @@ def overlay_add(session, plot, payload) -> None:
             # draws in the same pass as the base image.
             expensive=None, follows_region=True)
     except Exception as e:
-        ipc.emit_error(f"overlay_add failed: {e}")
+        emit_error(f"overlay_add failed: {e}")
         return
     # Draw the source's current frame now: the layer must appear on the drop,
     # not on the next navigator move.

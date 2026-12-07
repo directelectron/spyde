@@ -297,6 +297,31 @@ class TestChunkingAndMemory:
         np.testing.assert_allclose(om_chunked.corr, om_single.corr,
                                    rtol=1e-5)
 
+    def test_second_run_on_one_client_stays_distributed(self, library,
+                                                        matching_cache, caplog):
+        """Two runs on the same client each compute on the cluster.
+
+        Scattering the cache dict itself named the cluster data after the dict's
+        own keys ('factors', 'NA', ...), so the second run collided with the
+        first, lost its dependencies and fell back to the in-process path.
+        """
+        from distributed import Client
+
+        quats, _ = template_tables(library)
+        picks = np.arange(8)
+        s_np = _make_signal_from_templates(library, picks, nav_shape=(2, 4))
+        with Client(processes=False, n_workers=1, threads_per_worker=1,
+                    dashboard_address=None) as client:
+            with caplog.at_level("WARNING"):
+                first = _do_compute_orientations(s_np, library, PARAMS, None, None,
+                                                 cache=matching_cache, client=client)
+                second = _do_compute_orientations(s_np, library, PARAMS, None, None,
+                                                  cache=matching_cache, client=client)
+        fallbacks = [r for r in caplog.records
+                     if "distributed compute failed" in r.getMessage()]
+        assert not fallbacks, [r.getMessage() for r in fallbacks]
+        np.testing.assert_allclose(second.corr, first.corr, rtol=1e-6)
+
     def test_never_computes_full_dataset(self, library, matching_cache):
         """Memory contract: only per-chunk slices may be materialised."""
         quats, _ = template_tables(library)
@@ -415,3 +440,46 @@ class TestResolveQuaternions:
         out = resolve_quaternions(rows, quats)
         mis = _misorientation_deg(out[0], quats[idx], phase)
         assert mis < 1e-3
+
+
+class TestPolarGeometry:
+
+    def test_polar_geometry_is_remembered_per_detector(self):
+        """The polar geometry is built once per detector geometry and handed
+        back for a signal with the same axes; a different scale builds anew."""
+        from spyde.actions.orientation_compute import polar_geometry
+
+        def signal(scale):
+            s = hs.signals.Signal2D(np.zeros((24, 24), dtype=np.float32))
+            s.set_signal_type("electron_diffraction")
+            for ax in s.axes_manager.signal_axes:
+                ax.scale = scale
+                ax.units = "A^-1"
+            s.calibration.center = None
+            return s
+
+        first = polar_geometry(signal(0.05), 10, 36)
+        again = polar_geometry(signal(0.05), 10, 36)
+        other = polar_geometry(signal(0.06), 10, 36)
+        assert again is first
+        assert other is not first
+        expected = signal(0.06).calibration.get_slices2d(10, 36)
+        for got, want in zip(other[:3], expected[:3]):
+            np.testing.assert_array_equal(got, want)
+
+
+class TestChunking:
+
+    def test_split_chunks_only_splits(self):
+        """Stored chunks are split into near-equal pieces of at most the
+        target, never merged or shifted: every piece lies inside one stored
+        chunk."""
+        from spyde.actions.orientation_compute import _split_chunks
+        assert _split_chunks((32, 32, 32, 32), 16) == (16,) * 8
+        assert _split_chunks((10,), 16) == (10,)
+        assert _split_chunks((33, 7), 16) == (11, 11, 11, 7)
+        stored = (32, 20, 31)
+        pieces = _split_chunks(stored, 16)
+        assert sum(pieces) == sum(stored) and max(pieces) <= 16
+        edges = set(np.cumsum(pieces))
+        assert set(np.cumsum(stored)) <= edges

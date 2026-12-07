@@ -32,11 +32,12 @@ import { FitWizard } from './FitWizard'
 import { BackgroundWizard } from './BackgroundWizard'
 import { DriftWizard } from './DriftWizard'
 import { DpcWizard } from './DpcWizard'
+import { EbsdStrainWizard } from './EbsdStrainWizard'
 import { BetaContext } from './WizardShell'
 
 const WIZARD_ACTIONS = new Set([
   'Orientation Mapping', 'Find Diffraction Vectors', 'Vector Orientation Mapping',
-  'EBSD Indexing',
+  'EBSD Indexing', 'EBSD Strain',
   'Center Zero Beam', 'Strain Mapping', 'Crop', 'Fit', 'Remove Background',
   'Drift Correction', 'DPC',
 ])
@@ -494,6 +495,12 @@ export function FloatingToolbar({
         )}
         {openAction && openAction.name === 'DPC' && (
           <DpcWizard
+            caretPos={caretPos} windowId={windowId} sendAction={sendAction}
+            onClose={() => setOpenName(null)}
+          />
+        )}
+        {openAction && openAction.name === 'EBSD Strain' && (
+          <EbsdStrainWizard
             caretPos={caretPos} windowId={windowId} sendAction={sendAction}
             onClose={() => setOpenName(null)}
           />

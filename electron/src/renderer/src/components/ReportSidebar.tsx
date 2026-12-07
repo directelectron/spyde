@@ -18,6 +18,7 @@
  * Left-edge resize uses the SubWindow Pointer-Capture pattern (NOT react-rnd).
  */
 import React, { useEffect, useRef, useState } from 'react'
+import { CopyableError } from './CopyableError'
 import { useSpyDE } from '../kernel/SpyDEContext'
 import { FIGURE_DRAG_MIME, WINDOW_DRAG_MIME, figurePayloadFromDrop } from '../kernel/dnd'
 import { reportFromGuide } from '../kernel/reportFromGuide'
@@ -109,7 +110,7 @@ export function ReportSidebar() {
   const [exportSubOpen, setExportSubOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   // A transient export success/failure note shown under the header.
-  const [exportNote, setExportNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [exportNote, setExportNote] = useState<{ ok: boolean; text: string; details?: string } | null>(null)
   // True while ANY export (HTML/Markdown/PDF) is in flight — disables the
   // Export menu items so a second export can't be triggered mid-flight
   // (which would otherwise cross-wire the `spyde:report_exported` match).
@@ -261,11 +262,12 @@ export function ReportSidebar() {
     p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
   const titleSlug = (report?.title || 'report').replace(/[^\w.-]+/g, '_')
 
-  // Show a transient note in the header area; auto-clears after ~4s.
-  const showNote = (ok: boolean, text: string) => {
+  // Show a transient note in the header area; auto-clears after ~4s. A failure
+  // stays longer, so there is time to copy it.
+  const showNote = (ok: boolean, text: string, details?: string) => {
     if (exportNoteTimer.current) clearTimeout(exportNoteTimer.current)
-    setExportNote({ ok, text })
-    exportNoteTimer.current = setTimeout(() => setExportNote(null), 4000)
+    setExportNote({ ok, text, details })
+    exportNoteTimer.current = setTimeout(() => setExportNote(null), ok ? 4000 : 15000)
   }
 
   // Attach a `spyde:report_exported` listener FIRST, then run `trigger()` (which
@@ -357,7 +359,7 @@ export function ReportSidebar() {
     // Second leg: render that temp HTML to the chosen PDF path (printToPDF).
     const res = await window.electron.reportExportPdf(tmpPath, pdfPath)
     if (res?.ok) showNote(true, `Exported ✓ ${basename(pdfPath)}`)
-    else showNote(false, 'PDF export failed')
+    else showNote(false, 'PDF export failed', res?.error)
   })
 
   const exportSlides = () => runExport(async () => {
@@ -1011,7 +1013,10 @@ export function ReportSidebar() {
         <div
           data-testid="report-export-note"
           style={{ ...styles.exportNote, ...(exportNote.ok ? styles.exportNoteOk : styles.exportNoteErr) }}
-        >{exportNote.text}</div>
+        >{exportNote.ok ? exportNote.text : (
+          <CopyableError inline testid="report-export-error" message={exportNote.text}
+            details={exportNote.details} />
+        )}</div>
       )}
 
       {/* Inline confirm for New over a dirty document. */}

@@ -517,14 +517,21 @@ class IpfWindowController:
 
     def close(self) -> None:
         self._closed = True
+        sphere = self._p3d_points.get(0)
         self._p3d_points = {}
         self._p3d_density = {}
         self._panels_2d = {}
-        if self.tree is not None and getattr(self.tree, "_ipf_window", None) is self:
-            try:
+        if self.tree is None:
+            return
+        # The tree's handles into this window would keep its figures alive,
+        # and a map pick would go on pushing highlights to them.
+        try:
+            if getattr(self.tree, "_ipf_window", None) is self:
                 self.tree._ipf_window = None
-            except Exception as e:
-                logger.debug("clearing tree._ipf_window failed: %s", e)
+            if sphere is not None and getattr(self.tree, "_ipf_p3d", None) is sphere:
+                self.tree._ipf_p3d = None
+        except Exception as e:
+            logger.debug("clearing the tree's IPF window handles failed: %s", e)
 
 
 def open_ipf_window(session, tree, result, direction: str = "z", *,

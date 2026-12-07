@@ -119,7 +119,8 @@ def wait_for_vectors(session, plot, then: Callable[[], None], *, what: str,
     False when there is no event loop to wait on (bare test stubs) — the
     caller should emit its own error then.
     """
-    from de_shell.ipc import emit_error, emit_status
+    from de_shell.ipc import emit_status
+    from spyde.backend.error_details import emit_error
     if getattr(session, "_dispatch_to_main", None) is None:
         return False
 
@@ -184,7 +185,8 @@ def wait_for_particles(session, plot, then: Callable[[], None], *, what: str,
     False when there is no event loop to wait on (bare test stubs) — the caller
     should emit its own error then.
     """
-    from de_shell.ipc import emit_error, emit_status
+    from de_shell.ipc import emit_status
+    from spyde.backend.error_details import emit_error
     if getattr(session, "_dispatch_to_main", None) is None:
         return False
 
@@ -315,7 +317,7 @@ def refuse_if_locked(tree, what: str) -> bool:
     label = tree_lock(tree)
     if not label:
         return False
-    from de_shell.ipc import emit_error
+    from spyde.backend.error_details import emit_error
     emit_error(f"{what} is unavailable while '{label}' is still computing into "
                f"this window — wait for it to finish.")
     return True

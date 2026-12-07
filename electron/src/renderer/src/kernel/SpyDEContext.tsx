@@ -12,12 +12,18 @@ import type {
   ShellState, ShellAction, LogEntry, SubItem, EnvPhase, EnvSetupState,
 } from '@de/shell-renderer'
 import { asPlotAppMessage } from './protocol'
+import { setBackendVersions } from './errorCopy'
+import { CopyableError } from '../components/CopyableError'
 import type { ReportDocState, ReportCell, PhaseSetupMessage } from './protocol'
 import {
   WINDOW_DRAG_MIME, FIGURE_DRAG_MIME, stashWindowDrag, stashMemberDrag,
 } from './dnd'
 import { dlog, dragDumpToConsole } from './dragDiag'
 import { EnvSetupOverlay } from '../components/EnvSetupOverlay'
+
+/** A tab of the MDI: its own datasets, windows and console (see
+ *  spyde/backend/_session_workspaces.py). */
+export interface Workspace { id: number; name: string }
 
 // Re-export the report doc types so components import them from the kernel
 // context (the single import surface the rest of the renderer already uses).
@@ -251,6 +257,15 @@ export interface UnitsToggle {
   reasons: Record<string, string>
 }
 
+/** An EBSD scan's pattern center, in Bruker's shares of the screen, and
+ *  whether its cross is drawn (spyde/actions/pattern_center.py). */
+export interface PatternCenter {
+  x: number
+  y: number
+  z: number
+  shown: boolean
+}
+
 // Extends the shell's chrome slice (status / logs / env setup / backend
 // death / computing overlays / toolbar action state) — see
 // @de/shell-renderer's shellState.ts. Only SpyDE's own fields are listed here.
@@ -289,6 +304,7 @@ interface State extends ShellState {
   navigatorOptions: Map<number, NavigatorOptions>   // navigator windowId → named navigators
   axes: Map<number, AxisRow[]>
   unitsToggle: Map<number, UnitsToggle | null>
+  patternCenter: Map<number, PatternCenter | null>
   // windowId → the Axes table "+" origin-pick is live on that window's plot.
   // BACKEND-OWNED (the `offset_pick` message): it owns the crosshair widget, so
   // it owns the toggle. A renderer-local boolean drifted — switching windows
@@ -304,6 +320,38 @@ interface State extends ShellState {
   consoleVars: ConsoleVarEntry[]            // live variable table (chips + signal-ref resolution)
   consoleCompletions: { completeId: number; matches: string[] } | null
   consolePreview: ConsolePreviewResult | null   // last live-preview reply (the eye-toggled slot)
+  // Workspaces (tabs). Window ids are global, so all the per-window maps above
+  // need nothing more than this window → workspace map.
+  workspaces: Workspace[]
+  activeWorkspaceId: number
+  nextWorkspaceId: number
+  windowWorkspace: Map<number, number>
+  // The window each workspace had focused, restored when it is shown again.
+  workspaceActiveWindow: Map<number, number | null>
+  // The error the status line is showing, with its details for the Copy button.
+  // It belongs to that status text only: once the status moves on, it is stale.
+  statusError: { status: string; message: string; details: string | null } | null
+}
+
+/** The workspace a window belongs to — the active one until the backend says. */
+export function workspaceOf(state: State, windowId: number): number {
+  return state.windowWorkspace.get(windowId) ?? state.activeWorkspaceId
+}
+
+/** The windows of the workspace on screen. */
+export function windowsOfActiveWorkspace(state: State): SpyDEWindow[] {
+  return Array.from(state.windows.values())
+    .filter(w => workspaceOf(state, w.windowId) === state.activeWorkspaceId)
+}
+
+/** The window to focus in a workspace: the one it last had, else its first
+ *  signal window, else its first window. */
+function focusFor(state: State, workspaceId: number): number | null {
+  const remembered = state.workspaceActiveWindow.get(workspaceId)
+  const mine = Array.from(state.windows.values())
+    .filter(w => workspaceOf(state, w.windowId) === workspaceId)
+  if (remembered != null && mine.some(w => w.windowId === remembered)) return remembered
+  return (mine.find(w => !w.isNavigator) ?? mine[0])?.windowId ?? null
 }
 
 // First-run environment setup progress: the shell's, re-exported.
@@ -323,6 +371,7 @@ export interface NavShapePrompt {
 type Action =
   | ShellAction
   | { type: 'READY'; dashboardUrl?: string }
+  | { type: 'ERROR'; text: string; details?: string | null }
   | { type: 'FIGURE'; windowId: number; figId: string; fileUrl: string | null; title: string; isNavigator: boolean; aspect?: number; view?: string; viewLabel?: string; viewKind?: string; strainComponents?: string[] }
   | { type: 'WINDOW_TITLE'; windowId: number; title: string }
   | { type: 'TOOLBAR_CONFIG'; windowId: number; plotId: number; actions: ToolbarAction[] }
@@ -333,7 +382,8 @@ type Action =
       editable?: Record<string, Record<string, string>>; info?: MetadataInfo
       chunking?: ChunkInfo | null }
   | { type: 'COMPOSITION'; windowIds: number[]; composition: Composition }
-  | { type: 'AXES'; windowIds: number[]; axes: AxisRow[]; unitsToggle: UnitsToggle | null }
+  | { type: 'AXES'; windowIds: number[]; axes: AxisRow[]; unitsToggle: UnitsToggle | null
+      patternCenter: PatternCenter | null }
   | { type: 'OFFSET_PICK'; windowId: number; on: boolean }
   | { type: 'HISTOGRAM'; windowId: number; histogram: Histogram }
   | { type: 'NAV_SHAPE_PROMPT'; prompt: NavShapePrompt | null }
@@ -343,17 +393,119 @@ type Action =
   | { type: 'SIGNAL_TREE'; windowId: number; tree: TreeNode; activeSignalId?: number }
   | { type: 'NAVIGATOR_OPTIONS'; windowId: number; names: string[]; current?: string | null }
   | { type: 'PLAYBACK'; playing: boolean; speed: number; loop: boolean }
-  | { type: 'CONSOLE_RESULT'; result: ConsoleResult }
-  | { type: 'CONSOLE_VARS'; vars: ConsoleVarEntry[] }
-  | { type: 'CONSOLE_COMPLETIONS'; completeId: number; matches: string[] }
-  | { type: 'CONSOLE_PREVIEW_RESULT'; preview: ConsolePreviewResult }
+  | { type: 'CONSOLE_RESULT'; result: ConsoleResult; workspaceId?: number | null }
+  | { type: 'CONSOLE_VARS'; vars: ConsoleVarEntry[]; workspaceId?: number | null }
+  | { type: 'CONSOLE_COMPLETIONS'; completeId: number; matches: string[]; workspaceId?: number | null }
+  | { type: 'CONSOLE_PREVIEW_RESULT'; preview: ConsolePreviewResult; workspaceId?: number | null }
+  | { type: 'WINDOW_WORKSPACE'; windowId: number; workspaceId: number }
+  | { type: 'WORKSPACE_NEW' }
+  | { type: 'WORKSPACE_SWITCH'; workspaceId: number }
+  | { type: 'WORKSPACE_STEP'; step: 1 | -1 }
+  | { type: 'WORKSPACE_RENAME'; workspaceId: number; name: string }
+  | { type: 'WORKSPACE_CLOSED'; workspaceId: number }
   | { type: 'REPORT_STATE'; report: ReportDocState }
   | { type: 'REPORT_FIGURE'; cellId: string; figure: SpyDEFigure }
   | { type: 'PHASE_FIGURE'; phaseId: string; figure: SpyDEFigure }
   | { type: 'PHASE_SETUP'; setup: PhaseSetupMessage }
 
-function spydeReducer(state: State, action: Action): State {
+/** Show another workspace: remember where this one was focused, restore that
+ *  one's focus, and clear the console strip, which belongs to the tab left. */
+function switchWorkspace(state: State, workspaceId: number): State {
+  if (workspaceId === state.activeWorkspaceId
+      || !state.workspaces.some(w => w.id === workspaceId)) return state
+  const workspaceActiveWindow = new Map(state.workspaceActiveWindow)
+  workspaceActiveWindow.set(state.activeWorkspaceId, state.activeWindowId)
+  const next = { ...state, workspaceActiveWindow, activeWorkspaceId: workspaceId }
+  return {
+    ...next,
+    activeWindowId: focusFor(next, workspaceId),
+    consoleResult: null,
+    consoleVars: [],
+    consoleCompletions: null,
+    consolePreview: null,
+  }
+}
+
+function workspaceReducer(state: State, action: Action): State | null {
   switch (action.type) {
+    case 'WINDOW_WORKSPACE': {
+      if (state.windowWorkspace.get(action.windowId) === action.workspaceId) return state
+      const windowWorkspace = new Map(state.windowWorkspace)
+      windowWorkspace.set(action.windowId, action.workspaceId)
+      return { ...state, windowWorkspace }
+    }
+    case 'WORKSPACE_NEW': {
+      const id = state.nextWorkspaceId
+      const added = {
+        ...state,
+        workspaces: [...state.workspaces, { id, name: `Workspace ${id}` }],
+        nextWorkspaceId: id + 1,
+      }
+      return switchWorkspace(added, id)
+    }
+    case 'WORKSPACE_SWITCH':
+      return switchWorkspace(state, action.workspaceId)
+    case 'WORKSPACE_STEP': {
+      const n = state.workspaces.length
+      const at = state.workspaces.findIndex(w => w.id === state.activeWorkspaceId)
+      return switchWorkspace(state, state.workspaces[(at + action.step + n) % n].id)
+    }
+    case 'WORKSPACE_RENAME':
+      return {
+        ...state,
+        workspaces: state.workspaces.map(w =>
+          w.id === action.workspaceId ? { ...w, name: action.name } : w),
+      }
+    case 'WORKSPACE_CLOSED': {
+      const at = state.workspaces.findIndex(w => w.id === action.workspaceId)
+      if (at < 0) return state
+      const workspaces = state.workspaces.filter(w => w.id !== action.workspaceId)
+      if (workspaces.length === 0) workspaces.push({ id: state.nextWorkspaceId, name: `Workspace ${state.nextWorkspaceId}` })
+      let next: State = { ...state, workspaces }
+      if (state.activeWorkspaceId === action.workspaceId) {
+        // The neighbour to the left, as a browser does; the first tab's is the right.
+        next = switchWorkspace(next, workspaces[Math.max(0, at - 1)].id)
+      }
+      // The backend closed this workspace's windows one by one; anything it
+      // never knew about (a window record made from a stray message) goes too.
+      for (const [windowId, workspaceId] of state.windowWorkspace) {
+        if (workspaceId === action.workspaceId) {
+          next = spydeReducer(next, { type: 'WINDOW_CLOSED', windowId })
+        }
+      }
+      const workspaceActiveWindow = new Map(next.workspaceActiveWindow)
+      workspaceActiveWindow.delete(action.workspaceId)
+      return {
+        ...next, workspaceActiveWindow,
+        nextWorkspaceId: Math.max(next.nextWorkspaceId,
+          ...workspaces.map(w => w.id + 1)),
+      }
+    }
+    case 'CONSOLE_RESULT':
+    case 'CONSOLE_VARS':
+    case 'CONSOLE_COMPLETIONS':
+    case 'CONSOLE_PREVIEW_RESULT':
+      // A cell still running in a tab the user has left must not write over
+      // the console of the one on screen.
+      if (action.workspaceId != null && action.workspaceId !== state.activeWorkspaceId) return state
+      return null
+    default:
+      return null
+  }
+}
+
+function spydeReducer(state: State, action: Action): State {
+  const workspaceResult = workspaceReducer(state, action)
+  if (workspaceResult !== null) return workspaceResult
+  switch (action.type) {
+    case 'ERROR': {
+      const status = `⚠ ${action.text}`
+      return {
+        ...state, status,
+        statusError: { status, message: action.text, details: action.details ?? null },
+      }
+    }
+
     case 'READY':
       return {
         ...state,
@@ -392,6 +544,11 @@ function spydeReducer(state: State, action: Action): State {
 
       // Attach figure to its window (create window record if needed)
       const newWindows = new Map(state.windows)
+      let windowWorkspace = state.windowWorkspace
+      if (!windowWorkspace.has(action.windowId)) {
+        windowWorkspace = new Map(windowWorkspace)
+        windowWorkspace.set(action.windowId, state.activeWorkspaceId)
+      }
       if (!newWindows.has(action.windowId)) {
         newWindows.set(action.windowId, {
           windowId: action.windowId,
@@ -427,11 +584,13 @@ function spydeReducer(state: State, action: Action): State {
       }
       newWindows.set(action.windowId, win)
 
-      // Default the active (sidebar-controlled) window to the first signal panel.
+      // Default the active (sidebar-controlled) window to the first signal panel
+      // of the workspace on screen.
+      const onScreen = windowWorkspace.get(action.windowId) === state.activeWorkspaceId
       const activeWindowId = state.activeWindowId ??
-        (action.isNavigator ? null : action.windowId)
+        (action.isNavigator || !onScreen ? null : action.windowId)
 
-      return { ...state, windows: newWindows, figures: newFigures, activeWindowId }
+      return { ...state, windows: newWindows, figures: newFigures, activeWindowId, windowWorkspace }
     }
 
     case 'WINDOW_TITLE': {
@@ -477,8 +636,11 @@ function spydeReducer(state: State, action: Action): State {
         if (!m.has(action.windowId)) return m
         const n = new Map(m); n.delete(action.windowId); return n
       }
+      const windowWorkspace = new Map(state.windowWorkspace)
+      windowWorkspace.delete(action.windowId)
       const activeWindowId = state.activeWindowId === action.windowId
-        ? (newWindows.size ? [...newWindows.keys()][0] : null)
+        ? ([...newWindows.keys()].find(id =>
+            (windowWorkspace.get(id) ?? state.activeWorkspaceId) === state.activeWorkspaceId) ?? null)
         : state.activeWindowId
       // Selectors are keyed by selector_id (not window id) — prune every row
       // whose OWNING window closed.
@@ -500,6 +662,7 @@ function spydeReducer(state: State, action: Action): State {
         chunking: drop(state.chunking),
         axes: drop(state.axes),
         unitsToggle: drop(state.unitsToggle),
+        patternCenter: drop(state.patternCenter),
         offsetPick: drop(state.offsetPick),
         composition: drop(state.composition),
         signalTrees: drop(state.signalTrees),
@@ -509,6 +672,7 @@ function spydeReducer(state: State, action: Action): State {
         subItems: drop(state.subItems),
         computingWindows,
         activeWindowId,
+        windowWorkspace,
       }
     }
 
@@ -539,11 +703,13 @@ function spydeReducer(state: State, action: Action): State {
     case 'AXES': {
       const axes = new Map(state.axes)
       const unitsToggle = new Map(state.unitsToggle)
+      const patternCenter = new Map(state.patternCenter)
       for (const wid of action.windowIds) {
         axes.set(wid, action.axes)
         unitsToggle.set(wid, action.unitsToggle)
+        patternCenter.set(wid, action.patternCenter)
       }
-      return { ...state, axes, unitsToggle }
+      return { ...state, axes, unitsToggle, patternCenter }
     }
 
     case 'OFFSET_PICK': {
@@ -738,6 +904,13 @@ interface SpyDEContextValue {
   // "Tile" button can trigger it without threading window-layout state (which
   // lives in MDIArea's local refs) through the shared context.
   tileWindowsRef: React.MutableRefObject<(() => void) | null>
+  // Workspaces (tabs): show one, make one, step through them, name one, and
+  // close one — which closes its windows and frees its data in the backend.
+  newWorkspace: () => void
+  switchWorkspace: (workspaceId: number) => void
+  stepWorkspace: (step: 1 | -1) => void
+  renameWorkspace: (workspaceId: number, name: string) => void
+  closeWorkspace: (workspaceId: number) => void
   // What kind of thing is currently being dragged (set from window-level
   // dragstart/dragend/drop capture listeners by inspecting the drag's MIME
   // types). 'window' = a window/figure pill (carries a source window); null =
@@ -769,6 +942,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
     navigatorOptions: new Map(),
     axes: new Map(),
     unitsToggle: new Map(),
+    patternCenter: new Map(),
     offsetPick: new Map(),
     activeActions: new Map(),
     subItems: new Map(),
@@ -790,6 +964,12 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
     consoleVars: [],
     consoleCompletions: null,
     consolePreview: null,
+    workspaces: [{ id: 1, name: 'Workspace 1' }],
+    activeWorkspaceId: 1,
+    nextWorkspaceId: 2,
+    windowWorkspace: new Map(),
+    workspaceActiveWindow: new Map(),
+    statusError: null,
   })
 
   // The figure bridge — iframe registry, state retention and replay — now lives
@@ -928,7 +1108,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
         .then((result) => {
           if (result.ok) dispatch({ type: 'STATUS', text: `Saved ${result.path}` })
           else if (!result.canceled) {
-            dispatch({ type: 'STATUS', text: `⚠ Could not save the PNG: ${result.error}` })
+            dispatch({ type: 'ERROR', text: `Could not save the PNG: ${result.error}` })
           }
         })
     }
@@ -978,6 +1158,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
       switch (msg.type) {
         case 'ready':
         case 'dask_ready':
+          setBackendVersions(msg.versions)
           dispatch({ type: 'READY', dashboardUrl: msg.dashboard })
           break
 
@@ -986,7 +1167,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
           break
 
         case 'error':
-          dispatch({ type: 'STATUS', text: `⚠ ${msg.text}` })
+          dispatch({ type: 'ERROR', text: msg.text, details: msg.details })
           break
 
         case 'backend_exited':
@@ -1111,6 +1292,14 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
           dispatch({ type: 'WINDOW_CLOSED', windowId: msg.window_id })
           break
 
+        case 'window_workspace':
+          dispatch({ type: 'WINDOW_WORKSPACE', windowId: msg.window_id, workspaceId: msg.workspace_id })
+          break
+
+        case 'workspace_closed':
+          dispatch({ type: 'WORKSPACE_CLOSED', workspaceId: msg.workspace_id })
+          break
+
         case 'window_computing':
           dispatch({
             type: 'WINDOW_COMPUTING',
@@ -1176,6 +1365,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
             windowIds: msg.window_ids ?? [],
             axes: msg.axes ?? [],
             unitsToggle: (msg.units_toggle as UnitsToggle | undefined) ?? null,
+            patternCenter: (msg.pattern_center as PatternCenter | undefined) ?? null,
           })
           break
 
@@ -1323,11 +1513,12 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
               durationMs: Number(msg.duration_ms ?? 0),
               result: msg.result ?? null,
             },
+            workspaceId: msg.workspace_id as number | null | undefined,
           })
           break
 
         case 'console_vars':
-          dispatch({ type: 'CONSOLE_VARS', vars: msg.vars ?? [] })
+          dispatch({ type: 'CONSOLE_VARS', vars: msg.vars ?? [], workspaceId: msg.workspace_id })
           break
 
         case 'console_completions':
@@ -1335,6 +1526,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
             type: 'CONSOLE_COMPLETIONS',
             completeId: msg.complete_id,
             matches: msg.matches ?? [],
+            workspaceId: msg.workspace_id as number | null | undefined,
           })
           break
 
@@ -1357,6 +1549,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
               reason: String(msg.reason ?? ''),
               elapsedMs: Number(msg.elapsed_ms ?? 0),
             },
+            workspaceId: msg.workspace_id as number | null | undefined,
           })
           break
 
@@ -1442,6 +1635,10 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
         // best-match readout under the crosshair.
         case 'ebsd_dictionary_ready':
         case 'ebsd_match':
+        // EBSD Strain: the scan's fit finished.
+        case 'ebsd_strain_done':
+        case 'ebsd_strain_stopped':
+        case 'ebsd_strain_setup':
         // The Examples menu's contents (em-database): techniques, sizes,
         // shapes and which datasets are already downloaded. Consumed by
         // MenuBar, which asks for it every time the menu opens.
@@ -1840,6 +2037,56 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
     window.electron.action('set_active', { window_id: windowId }, windowId)
   }
 
+  // The backend opens new data into the active workspace and binds the
+  // console to it, so tell it on every switch, with the window to focus.
+  const activeWorkspace = state.workspaces.find(w => w.id === state.activeWorkspaceId)
+  const activeWindowRef = useRef(state.activeWindowId)
+  activeWindowRef.current = state.activeWindowId
+  useEffect(() => {
+    window.electron.action('workspace_activate',
+      { workspace_id: state.activeWorkspaceId, name: activeWorkspace?.name })
+    const windowId = activeWindowRef.current
+    if (windowId != null) window.electron.action('set_active', { window_id: windowId }, windowId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.activeWorkspaceId])
+
+  const newWorkspace = useCallback(() => dispatch({ type: 'WORKSPACE_NEW' }), [])
+  const switchWorkspaceTo = useCallback(
+    (workspaceId: number) => dispatch({ type: 'WORKSPACE_SWITCH', workspaceId }), [])
+  const stepWorkspace = useCallback(
+    (step: 1 | -1) => dispatch({ type: 'WORKSPACE_STEP', step }), [])
+  const renameWorkspace = useCallback((workspaceId: number, name: string) => {
+    dispatch({ type: 'WORKSPACE_RENAME', workspaceId, name })
+    window.electron.action('workspace_rename', { workspace_id: workspaceId, name })
+  }, [])
+  const closeWorkspace = useCallback((workspaceId: number) => {
+    window.electron.action('workspace_close', { workspace_id: workspaceId })
+  }, [])
+
+  // Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+T. The main process catches real key
+  // presses before any frame does, so they work while a figure has the
+  // keyboard, and keeps them from the page. A key that reaches the page anyway
+  // (one synthesised straight into it) is handled here.
+  useEffect(() => {
+    const run = (command: string) => {
+      if (command === 'new') dispatch({ type: 'WORKSPACE_NEW' })
+      else if (command === 'next') dispatch({ type: 'WORKSPACE_STEP', step: 1 })
+      else if (command === 'previous') dispatch({ type: 'WORKSPACE_STEP', step: -1 })
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey) return
+      let command: string | null = null
+      if (e.ctrlKey && e.key === 'Tab') command = e.shiftKey ? 'previous' : 'next'
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 't') command = 'new'
+      if (command === null) return
+      e.preventDefault()
+      run(command)
+    }
+    window.addEventListener('keydown', onKey, true)
+    const dispose = window.electron.onWorkspaceCommand?.(run)
+    return () => { window.removeEventListener('keydown', onKey, true); dispose?.() }
+  }, [])
+
   const clearNavShapePrompt = () => dispatch({ type: 'NAV_SHAPE_PROMPT', prompt: null })
   const openStackDialog = () => setStackDialogOpen(true)
   const closeStackDialog = () => setStackDialogOpen(false)
@@ -1865,6 +2112,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
       gpuHelpDialogOpen, openGpuHelpDialog, closeGpuHelpDialog,
       reportDialogOpen, openReportDialog, closeReportDialog,
       tileWindowsRef, dragKind,
+      newWorkspace, switchWorkspace: switchWorkspaceTo, stepWorkspace, renameWorkspace, closeWorkspace,
     }}>
       {children}
       {state.envSetup && !state.backendExited && (
@@ -1912,16 +2160,14 @@ function BackendExitedOverlay({ code, reason, streamLines }: {
         <div style={{ fontSize: 18, fontWeight: 600, color: '#f38ba8', marginBottom: 10 }}>
           {isSetupFailure ? 'Python environment setup failed' : 'Analysis backend stopped'}
         </div>
-        <div style={{ fontSize: 14, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
-          {reason ?? (
-            <>
-              The Python process powering SpyDE exited
-              {code != null ? <> (exit code <code>{code}</code>)</> : null}.
-              Compute and file operations are unavailable. Please restart SpyDE.
-              The captured output below shows why.
-            </>
-          )}
-        </div>
+        <CopyableError testid="backend-exited-error" zIndex={100000}
+          style={{ fontSize: 14, lineHeight: 1.5 }}
+          message={reason ?? (
+            'The Python process powering SpyDE exited'
+            + (code != null ? ` (exit code ${code})` : '')
+            + '. Compute and file operations are unavailable. Please restart SpyDE. '
+            + 'The captured output below shows why.')}
+          details={tail.map((l) => l.text.replace(/\n$/, '')).join('\n')} />
         <div style={{
           marginTop: 14, fontSize: 11, color: '#a6adc8', textTransform: 'uppercase',
           letterSpacing: 0.5,

@@ -33,7 +33,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from spyde.actions.lifecycle import run_on_worker
 
@@ -449,9 +450,10 @@ def cod_search(session, plot, payload) -> None:
         emit_error("Give the phase a non-trace element before searching COD.")
         return
 
-    def reply(results, error=None):
+    def reply(results, error=None, details=None):
         emit({"type": "cod_results", "window_id": window_id, "phase": phase["id"],
-              "elements": elements, "results": results, "error": error})
+              "elements": elements, "results": results, "error": error,
+              "details": details})
 
     def search():
         emit_status(f"Searching COD for {'-'.join(elements)} structures…")
@@ -463,7 +465,7 @@ def cod_search(session, plot, payload) -> None:
 
     def failed(error):
         log.debug("COD search failed: %s", error)
-        reply([], "COD search failed (offline?)")
+        reply([], "COD search failed (offline?)", error_details(error))
         emit_status("COD search failed — check your connection")
 
     run_on_worker(session, search, name="cod-search", on_done=found, on_error=failed)

@@ -43,6 +43,11 @@ dependencies = [
     # builds it lazily as a sparse array and refuses to load one without this.
     "sparse",
     "pyxem",
+    # Vector orientation mapping's matcher (spyde/external/quantem/diffraction/
+    # crystal.py) builds each phase's crystal as ase Atoms and reads its point
+    # group through spglib, so Generate fails without them.
+    "ase",
+    "spglib",
     "exspy>=0.3.2",        # EELS + EDS models, edges, quantification
     "kikuchipy>=0.11.0",   # EBSD signals, IO, detector, master patterns
     "atomap>=0.4.1",       # atom finding, sublattices, dumbbells
@@ -64,7 +69,7 @@ dependencies = [
     "psygnal>=0.10.0",
     # 0.10.1: a figure keeps its raster through a zoom (the IPF refine heatmap),
     # and a host that saves exported PNGs itself can say so — SpyDE does both.
-    "anyplotlib>=0.11.0",
+    "anyplotlib>=0.11.1",
     "pyyaml",
     # NOT numexpr. HyperSpy warns "Numexpr is not installed ... which is slower
     # to calculate model" on every model build, but that advice is wrong at
@@ -222,12 +227,6 @@ tests = [
     "playwright>=1.40.0",
     "sphinx_gallery",
     "tifffile",
-    # spyde/external/quantem/diffraction/crystal.py — structure factors from a
-    # cif (ase) and the space-group operations behind its zone-axis wedge
-    # (spglib). A tests extra, not a dependency, because only the benchmark
-    # comparing that matcher to ours imports it; promote both if it ships.
-    "ase",
-    "spglib",
 ]
 doc = [
     "sphinx",

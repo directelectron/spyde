@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from hyperspy.signal import BaseSignal
 
-from de_shell.ipc import emit, emit_status, emit_error, emit_progress
+from de_shell.ipc import emit, emit_status, emit_progress
+from spyde.backend.error_details import emit_error
 from de_shell.session import SessionBase
 from spyde.backend._session_axes import AxesEditorMixin
 from spyde.backend._session_actions import (
@@ -31,6 +32,7 @@ from spyde.backend._session_multiangle_loader import MultiAngleLoaderStateMixin
 from spyde.backend._session_testharness import TestHarnessMixin
 from spyde.backend.tutorial_data import TutorialDataMixin
 from spyde.backend._session_windows import WindowManagerMixin
+from spyde.backend._session_workspaces import WorkspaceMixin
 from spyde.dask_manager import DaskManager
 from spyde.workers.plot_update_worker import PlotUpdateWorker
 
@@ -55,6 +57,7 @@ if TYPE_CHECKING:
 
 
 class Session(
+    WorkspaceMixin,
     AxesEditorMixin,
     ActionRouterMixin,
     FileLoaderMixin,
@@ -90,6 +93,7 @@ class Session(
         )
 
         self.signal_trees: list[BaseSignalTree] = []
+        self._init_workspaces()
         self._example_temp_paths: list[str] = []  # temp .zspy dirs to clean up
         # (src_window_id, action_name) -> {"selector", "out_wids"} so deselecting
         # a toolbar action can hide the output window + ROI it created.
@@ -225,8 +229,12 @@ class Session(
         navigator_override: BaseSignal | None = None,
         selector_type=None,
         enable_nav_sidecar: bool = True,
+        workspace_id: int | None = None,
     ):
         """Create a signal tree + plots for a loaded signal. Returns the tree.
+
+        The tree and its windows join ``workspace_id``, or else the workspace in
+        scope on this thread (see ``WorkspaceMixin.in_workspace``).
 
         NB: callers on fresh threads must not race the startup prewarm's
         hyperspy/pyxem import (partially-initialized-module poisoning) —
@@ -277,14 +285,18 @@ class Session(
                 except Exception as e:
                     log.debug("stamping General.title failed: %s", e)
 
-        tree = BaseSignalTree(
-            root_signal=signal,
-            session=self,
-            distributed_client=client,
-            selector_type=selector_type,
-            navigator_override=navigator_override,
-            source_path=disk_path,
-        )
+        if workspace_id is None:
+            workspace_id = self.current_workspace_id()
+        with self.in_workspace(workspace_id):
+            tree = BaseSignalTree(
+                root_signal=signal,
+                session=self,
+                distributed_client=client,
+                selector_type=selector_type,
+                navigator_override=navigator_override,
+                source_path=disk_path,
+            )
+        tree.workspace_id = workspace_id
         self.signal_trees.append(tree)
 
         # Guided-walkthrough bookkeeping. Between `tutorial_session_begin` and
@@ -307,7 +319,8 @@ class Session(
                 self._tutorial_session_trees.append(tree)
 
         # Open the MDI windows for this tree
-        tree.open()
+        with self.in_workspace(workspace_id):
+            tree.open()
 
         # Emit metadata + axes for the sidebar, tagged with this tree's windows.
         self._emit_metadata(tree)
@@ -338,10 +351,11 @@ class Session(
         force-creates the engine (and its heavy hyperspy import) just because a
         dataset loaded. The refresh is posted onto the console thread, so this is a
         cheap non-blocking call safe to make from the main thread OR a load thread."""
-        con = getattr(self, "_console", None)
-        if con is not None:
+        for workspace in list(self.workspaces.values()):
+            if workspace.console is None:
+                continue
             try:
-                con.refresh_bindings()
+                workspace.console.refresh_bindings()
             except Exception as e:
                 log.debug("console binding refresh failed: %s", e)
 
@@ -673,10 +687,11 @@ class Session(
                 pb.shutdown()
             except Exception as e:
                 log.debug("playback shutdown failed: %s", e)
-        con = getattr(self, "_console", None)
-        if con is not None:
+        for workspace in list(self.workspaces.values()):
+            if workspace.console is None:
+                continue
             try:
-                con.shutdown()
+                workspace.console.shutdown()
             except Exception as e:
                 log.debug("console shutdown failed: %s", e)
         self._closed = True   # block compute_backend from recreating _nav_executor

@@ -12,7 +12,8 @@
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
 import { useDebouncedAction, useWizardEvent } from './wizardHooks'
-import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures } from './SamplePhases'
+import type { ErrorInfo } from '../kernel/errorCopy'
+import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures, phasesStatus } from './SamplePhases'
 
 const TABS = ['Load', 'Library', 'Refine', 'Run'] as const
 type Tab = typeof TABS[number]
@@ -44,9 +45,12 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
   const [normalize, setNormalize] = React.useState(saved?.normalize ?? false)
   const [nBest, setNBest] = React.useState(saved?.nBest ?? 5)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
-  const [status, setStatus] = React.useState(
-    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Map.'
-                    : 'Add a phase to begin.')
+  // Null until something has been run: the phases' own state says what is next.
+  const [status, setStatus] = React.useState<string | null>(
+    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Map.' : null)
+  // A failed library build, kept for the footer's Copy (it shows while the status
+  // still says so).
+  const [statusError, setStatusError] = React.useState<ErrorInfo | null>(null)
 
   React.useEffect(() => {
     _omStore.set(windowId, { tab, voltage, resolution, minInt, gamma, refineMinInt, normalize, nBest, libReady })
@@ -59,12 +63,16 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
   // The library builds off-thread; its reply is what ends "Generating library…".
   useWizardEvent('spyde:om_library_ready', windowId, (detail) => {
     if (detail.ok) {
+      // A note says a phase's symmetry was found from its atoms, not its file.
       setStatus(`Library ready (${Number(detail.n_templates ?? 0).toLocaleString()} templates) — `
-        + 'move the crosshair to refine, or Compute Map.')
+        + 'move the crosshair to refine, or Compute Map.'
+        + (detail.note ? ` ${String(detail.note)}.` : ''))
     } else {
       setLibReady(false)
       setTab('Library')
-      setStatus(`Library failed: ${String(detail.error ?? 'unknown error')}`)
+      const failure = `Library failed: ${String(detail.error ?? 'unknown error')}`
+      setStatus(failure)
+      setStatusError({ message: failure, details: detail.details == null ? null : String(detail.details) })
     }
   })
 
@@ -92,7 +100,8 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
 
   return (
     <WizardShell testid="orientation-wizard" title="Orientation Mapping" posStyle={caretPos}
-      onClose={onClose} closeTestid="om-close" status={status} statusTestid="om-status">
+      onClose={onClose} closeTestid="om-close" status={status ?? phasesStatus(phases)} statusTestid="om-status"
+      statusError={statusError}>
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `om-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
 

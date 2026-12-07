@@ -24,7 +24,8 @@ import logging
 from dataclasses import dataclass
 
 import numpy as np
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error
 
 from spyde.actions.context import current_signal, src_plot_tree
 
@@ -64,6 +65,9 @@ def crop_signal(signal, ranges: dict):
         cut = cut.inav[tuple(navigation)]
     if any(each != slice(None) for each in signal_slices):
         cut = cut.isig[tuple(signal_slices)]
+        if len(signal_slices) == 2:
+            from spyde.actions import pattern_center
+            pattern_center.crop(signal, cut, columns=signal_slices[0], rows=signal_slices[1])
     return cut
 
 
@@ -441,6 +445,7 @@ class CropController:
         from spyde.actions.commit import open_result_tree
 
         cropped = crop_signal(self.signal, self.ranges)
+        _link_to_source(cropped, self.signal, self.ranges)
         title = f"{_signal_title(self.signal)} (cropped)"
         before = shape_text(self.signal)
         tree = open_result_tree(
@@ -469,21 +474,50 @@ def _signal_title(signal) -> str:
     return "Signal" if title in ("", "<undefined>") else title
 
 
-def cropped_navigator(tree, source, cropped, ranges: dict):
-    """The source's navigator cut to the crop, or ``None`` to compute one.
+def _link_to_source(cropped, source, ranges: dict) -> None:
+    """Record that *cropped* is a view of *source*, so its frames are read
+    through the source's own reader (array_cache's source-view reader): the
+    same path, and speed, as scrubbing the source. *ranges* are display order;
+    the link is in data order."""
+    from spyde.array_cache.readers.source_view import attach_source_view
 
-    Only when it is exact: the source is the tree's root (its navigator is the
-    root's), the detector is kept whole (the navigator sums over it), and the
-    navigator is finished (no NaN from a fill still running). Then the cut is
-    a slice of an array already in memory, where computing it would read the
-    whole cropped dataset.
+    if cropped is source:
+        return
+    axes_manager = source.axes_manager
+    navigation_ranges = [ranges.get(f"nav{index}", (0, int(axis.size)))
+                         for index, axis in enumerate(axes_manager.navigation_axes)][::-1]
+    signal_ranges = [ranges.get(f"sig{index}", (0, int(axis.size)))
+                     for index, axis in enumerate(axes_manager.signal_axes)][::-1]
+    attach_source_view(cropped, source,
+                       navigation_start=[int(start) for start, _stop in navigation_ranges],
+                       signal_slices=tuple(slice(int(start), int(stop))
+                                           for start, stop in signal_ranges))
+
+
+def cropped_navigator(tree, source, cropped, ranges: dict):
+    """The source's navigator cut to the crop's scan range, or ``None`` to
+    compute one.
+
+    The navigator is never recomputed for a crop: a slice of an array already
+    in memory, where computing one reads the whole cropped dataset. With the
+    detector cropped too it is still the full detector's map, which is a fine
+    map to navigate by. ``None`` only when there is no finished navigator on
+    the source's scan grid (a fill still running leaves NaN).
     """
-    am = source.axes_manager
-    count = am.navigation_dimension
-    if count == 0 or source is not getattr(tree, "root", None):
+    full = finished_navigator(tree, source)
+    if full is None:
         return None
-    if any(ranges[f"sig{index}"] != (0, int(axis.size))
-           for index, axis in enumerate(am.signal_axes)):
+    count = source.axes_manager.navigation_dimension
+    # ranges are display order (fastest axis first); the array is data order.
+    slices = tuple(slice(*ranges[f"nav{index}"]) for index in range(count))[::-1]
+    return navigator_signal(full[slices], cropped)
+
+
+def finished_navigator(tree, source):
+    """The tree's navigator array on *source*'s scan grid (data order), or
+    ``None`` when there is none or it is still filling (NaN)."""
+    am = source.axes_manager
+    if am.navigation_dimension == 0:
         return None
     navigators = (getattr(tree, "navigator_signals", None) or {}).get("base")
     if not navigators:
@@ -493,14 +527,19 @@ def cropped_navigator(tree, source, cropped, ranges: dict):
     if (not isinstance(full, np.ndarray) or full.shape != data_shape
             or not np.isfinite(full).all()):
         return None
-    # ranges are display order (fastest axis first); the array is data order.
-    slices = tuple(slice(*ranges[f"nav{index}"]) for index in range(count))[::-1]
+    return full
+
+
+def navigator_signal(array, view):
+    """*array* (data order) as a navigator for *view*: a signal whose axes are
+    *view*'s scan axes, calibration included."""
     import hyperspy.api as hs
-    kind = {1: hs.signals.Signal1D, 2: hs.signals.Signal2D}.get(
-        count, hs.signals.BaseSignal)
-    navigator = kind(np.ascontiguousarray(full[slices]))
+
+    count = view.axes_manager.navigation_dimension
+    kind = {1: hs.signals.Signal1D, 2: hs.signals.Signal2D}.get(count, hs.signals.BaseSignal)
+    navigator = kind(np.ascontiguousarray(array))
     for target, axis in zip(navigator.axes_manager.signal_axes,
-                            cropped.axes_manager.navigation_axes):
+                            view.axes_manager.navigation_axes):
         for attribute in ("name", "scale", "offset", "units"):
             try:
                 setattr(target, attribute, getattr(axis, attribute))

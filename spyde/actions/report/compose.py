@@ -31,6 +31,7 @@ import re
 import numpy as np
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 from spyde.actions.report.handlers import _manager, _resolve_source_plot, _snapshot_plot
 from spyde.actions.report.model import (
     LayerSpec, PanelSpec, SignalRef, new_layer_id,
@@ -301,28 +302,28 @@ def repfig_compose(session, plot, payload) -> None:
     mgr = _manager(session)
     cell = _cell(mgr, payload.get("cell_id"))
     if cell is None:
-        ipc.emit_error("repfig_compose: figure cell not found.")
+        emit_error("repfig_compose: figure cell not found.")
         return
     # ``mode`` is caller-supplied (an edge drop / the renderer's tile-right
     # fallback bypasses the query), so the execute path must refuse a scene3d
     # target independently — no overlay/tile/callout onto a 3-D scene panel.
     tgt = _target_panel(cell, payload.get("target_panel_id"))
     if tgt is not None and str(tgt.kind) == "scene3d":
-        ipc.emit_error("repfig_compose: a 3-D scene panel can't be combined "
+        emit_error("repfig_compose: a 3-D scene panel can't be combined "
                        "with another figure.")
         return
     src = _resolve_source_plot(session, payload.get("source_window_id"))
     if src is None:
-        ipc.emit_error("repfig_compose: source window not found.")
+        emit_error("repfig_compose: source window not found.")
         return
     snap = _snapshot_plot(src)
     if snap is None:
-        ipc.emit_error("repfig_compose: source window has no image to snapshot.")
+        emit_error("repfig_compose: source window has no image to snapshot.")
         return
     src_spec, src_map = snap
     src_panel = src_spec.panels[0] if src_spec.panels else None
     if src_panel is None or not src_panel.layers:
-        ipc.emit_error("repfig_compose: source has no layer to compose.")
+        emit_error("repfig_compose: source has no layer to compose.")
         return
     mode = str(payload.get("mode", "")).lower()
     target_panel_id = payload.get("target_panel_id")
@@ -334,7 +335,7 @@ def repfig_compose(session, plot, payload) -> None:
     elif mode == "callout":
         _compose_callout(session, mgr, cell, src, src_panel, src_map, target_panel_id)
     else:
-        ipc.emit_error(f"repfig_compose: unknown mode {mode!r}.")
+        emit_error(f"repfig_compose: unknown mode {mode!r}.")
         return
 
     _rebuild_and_emit(mgr, cell)
@@ -373,7 +374,7 @@ def _compose_overlay(mgr, cell, src_panel, src_map, target_panel_id=None) -> Non
     base_shape = _target_base_shape(mgr, cell, target_panel_id)
     src_shape = tuple(np.asarray(src_arr).shape[:2])
     if base_shape is not None and base_shape != src_shape:
-        ipc.emit_error(
+        emit_error(
             f"repfig_compose: overlay needs matching image sizes: "
             f"{src_shape} vs {base_shape}.")
         return
@@ -698,19 +699,19 @@ def repfig_add_callout(session, plot, payload) -> None:
     mgr = _manager(session)
     cell = _cell(mgr, payload.get("cell_id"))
     if cell is None or cell.spec is None:
-        ipc.emit_error("repfig_add_callout: figure cell not found.")
+        emit_error("repfig_add_callout: figure cell not found.")
         return
     panel = _target_panel(cell, payload.get("panel_id"))
     if panel is None or not panel.layers:
-        ipc.emit_error("repfig_add_callout: target panel not found.")
+        emit_error("repfig_add_callout: target panel not found.")
         return
     if str(panel.kind) == "line":
-        ipc.emit_error("repfig_add_callout: callouts aren't supported on a "
+        emit_error("repfig_add_callout: callouts aren't supported on a "
                        "line panel.")
         return
     src_plot, nav_shape = _resolve_panel_nav_source(session, panel)
     if src_plot is None or not nav_shape:
-        ipc.emit_error("repfig_add_callout: panel source has no live signal "
+        emit_error("repfig_add_callout: panel source has no live signal "
                        "with navigation axes.")
         return
     raw = payload.get("nav_indices")
@@ -720,17 +721,17 @@ def repfig_add_callout(session, plot, payload) -> None:
         try:
             nav_indices = [int(i) for i in raw]
         except (TypeError, ValueError):
-            ipc.emit_error("repfig_add_callout: bad nav_indices.")
+            emit_error("repfig_add_callout: bad nav_indices.")
             return
         if len(nav_indices) != len(nav_shape):
-            ipc.emit_error("repfig_add_callout: nav_indices rank mismatch "
+            emit_error("repfig_add_callout: nav_indices rank mismatch "
                            f"({len(nav_indices)} vs {len(nav_shape)} nav axes).")
             return
         nav_indices = [max(0, min(i, n - 1))
                        for i, n in zip(nav_indices, nav_shape)]
     frame = read_frame_at(src_plot, nav_indices)
     if frame is None:
-        ipc.emit_error("repfig_add_callout: slicing the frame failed.")
+        emit_error("repfig_add_callout: slicing the frame failed.")
         return
 
     # Connector (and, in edit mode, the draggable marker) only when the base
@@ -765,23 +766,23 @@ def repfig_add_time_callouts(session, plot, payload) -> None:
     mgr = _manager(session)
     cell = _cell(mgr, payload.get("cell_id"))
     if cell is None or cell.spec is None:
-        ipc.emit_error("repfig_add_time_callouts: figure cell not found.")
+        emit_error("repfig_add_time_callouts: figure cell not found.")
         return
     panel = _target_panel(cell, payload.get("panel_id"))
     if panel is None or not panel.layers:
-        ipc.emit_error("repfig_add_time_callouts: target panel not found.")
+        emit_error("repfig_add_time_callouts: target panel not found.")
         return
     if str(panel.kind) == "line":
-        ipc.emit_error("repfig_add_time_callouts: callouts aren't supported "
+        emit_error("repfig_add_time_callouts: callouts aren't supported "
                        "on a line panel.")
         return
     src_plot, nav_shape = _resolve_panel_nav_source(session, panel)
     if src_plot is None or not nav_shape:
-        ipc.emit_error("repfig_add_time_callouts: panel source has no live "
+        emit_error("repfig_add_time_callouts: panel source has no live "
                        "signal with navigation axes.")
         return
     if len(nav_shape) != 1:
-        ipc.emit_error("repfig_add_time_callouts: needs a 1-D (time) "
+        emit_error("repfig_add_time_callouts: needs a 1-D (time) "
                        "navigation axis.")
         return
     n = nav_shape[0]
@@ -790,7 +791,7 @@ def repfig_add_time_callouts(session, plot, payload) -> None:
     for t in ts:
         f = read_frame_at(src_plot, [t])
         if f is None:
-            ipc.emit_error(f"repfig_add_time_callouts: slicing frame t={t} "
+            emit_error(f"repfig_add_time_callouts: slicing frame t={t} "
                            "failed.")
             return
         frames.append(f)
@@ -854,23 +855,23 @@ def repfig_add_zoom_callout(session, plot, payload) -> None:
     mgr = _manager(session)
     cell = _cell(mgr, payload.get("cell_id"))
     if cell is None or cell.spec is None:
-        ipc.emit_error("repfig_add_zoom_callout: figure cell not found.")
+        emit_error("repfig_add_zoom_callout: figure cell not found.")
         return
     panel = _target_panel(cell, payload.get("panel_id"))
     if panel is None or not panel.layers:
-        ipc.emit_error("repfig_add_zoom_callout: target panel not found.")
+        emit_error("repfig_add_zoom_callout: target panel not found.")
         return
     if str(panel.kind) == "scene3d":
-        ipc.emit_error("repfig_add_zoom_callout: a 3-D scene panel has no "
+        emit_error("repfig_add_zoom_callout: a 3-D scene panel has no "
                        "2-D region to zoom into.")
         return
     if str(panel.kind) == "line":
-        ipc.emit_error("repfig_add_zoom_callout: a line panel has no 2-D "
+        emit_error("repfig_add_zoom_callout: a line panel has no 2-D "
                        "region to zoom into.")
         return
     base_arr, H, W = _base_snapshot_hw(mgr, cell, panel)
     if base_arr is None or H < 1 or W < 1:
-        ipc.emit_error("repfig_add_zoom_callout: panel has no image to zoom "
+        emit_error("repfig_add_zoom_callout: panel has no image to zoom "
                        "into yet.")
         return
 
@@ -879,7 +880,7 @@ def repfig_add_zoom_callout(session, plot, payload) -> None:
         try:
             ix0, iy0, iw, ih = (float(v) for v in raw_region)
         except (TypeError, ValueError):
-            ipc.emit_error("repfig_add_zoom_callout: bad region.")
+            emit_error("repfig_add_zoom_callout: bad region.")
             return
     else:
         iw, ih = max(1.0, W / 4.0), max(1.0, H / 4.0)
@@ -937,19 +938,19 @@ def repfig_set_text_size(session, plot, payload) -> None:
     mgr = _manager(session)
     cell = _cell(mgr, payload.get("cell_id"))
     if cell is None or cell.spec is None:
-        ipc.emit_error("repfig_set_text_size: figure cell not found.")
+        emit_error("repfig_set_text_size: figure cell not found.")
         return
 
     raw_target = str(payload.get("target", "") or "")
     key = _TEXT_SIZE_TARGET_ALIASES.get(raw_target, raw_target)
     if key not in _TEXT_SIZE_KEYS:
-        ipc.emit_error(f"repfig_set_text_size: unknown target {raw_target!r}.")
+        emit_error(f"repfig_set_text_size: unknown target {raw_target!r}.")
         return
 
     try:
         size = int(round(float(payload.get("size"))))
     except (TypeError, ValueError):
-        ipc.emit_error("repfig_set_text_size: size must be numeric.")
+        emit_error("repfig_set_text_size: size must be numeric.")
         return
     size = max(_TEXT_SIZE_MIN, min(_TEXT_SIZE_MAX, size))
 
@@ -968,7 +969,7 @@ def repfig_set_text_size(session, plot, payload) -> None:
             panel = _find_panel(cell.spec, spec_pid)
             disp_id = raw_panel_id
     if panel is None:
-        ipc.emit_error("repfig_set_text_size: panel not found.")
+        emit_error("repfig_set_text_size: panel not found.")
         return
     if disp_id is None and fig is not None:
         panel_map = dict(getattr(fig, "_report_panel_map", None) or {})
@@ -1175,11 +1176,11 @@ def repfig_add_annotation(session, plot, payload) -> None:
     # panel (the renderer hides the add buttons; this guards a stale/hand-built
     # payload).
     if str(panel.kind) == "scene3d":
-        ipc.emit_error("repfig_add_annotation: annotations aren't supported "
+        emit_error("repfig_add_annotation: annotations aren't supported "
                        "on a 3-D scene panel.")
         return
     if str(panel.kind) == "line":
-        ipc.emit_error("repfig_add_annotation: annotations aren't supported "
+        emit_error("repfig_add_annotation: annotations aren't supported "
                        "on a line panel.")
         return
     ann = payload.get("annotation")
@@ -1421,11 +1422,11 @@ def repfig_apply_layout_preset(session, plot, payload) -> None:
     mgr = _manager(session)
     cell = _cell(mgr, payload.get("cell_id"))
     if cell is None or cell.spec is None:
-        ipc.emit_error("repfig_apply_layout_preset: figure cell not found.")
+        emit_error("repfig_apply_layout_preset: figure cell not found.")
         return
     preset = str(payload.get("preset", "")).lower()
     if preset not in _LAYOUT_PRESETS:
-        ipc.emit_error(f"repfig_apply_layout_preset: unknown preset {preset!r}.")
+        emit_error(f"repfig_apply_layout_preset: unknown preset {preset!r}.")
         return
 
     grid_panels = _grid_panels(cell.spec)

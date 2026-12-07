@@ -99,8 +99,12 @@ class TestTheCaretOnAVectorsWindow:
         from spyde.actions import center_zero_beam
         statuses = []
         monkeypatch.setattr(center_zero_beam, "emit_status", statuses.append)
+        from spyde.tests.migrated._async import wait_until
         self._run_centres_the_beam(beam_intensity=25.0)
-        assert any("stands out almost nowhere" in status for status in statuses)
+        # The worker says so after the centred tree is up, so wait for it rather
+        # than read the list the moment the tree appears.
+        assert wait_until(lambda: any("stands out almost nowhere" in status
+                                      for status in statuses), 30), statuses
 
     @staticmethod
     def _run_centres_the_beam(beam_intensity):

@@ -33,6 +33,8 @@ interface MsgBase {
 export interface ReadyMessage extends MsgBase {
   type: 'ready' | 'dask_ready'
   dashboard?: string
+  /** The backend's versions block (on `ready`), for copying interface errors. */
+  versions?: string
 }
 
 export interface StatusMessage extends MsgBase {
@@ -43,6 +45,8 @@ export interface StatusMessage extends MsgBase {
 export interface ErrorMessage extends MsgBase {
   type: 'error'
   text: string
+  /** Traceback (when there was an exception) and versions, for Copy. */
+  details?: string
 }
 
 export interface BackendExitedMessage extends MsgBase {
@@ -118,6 +122,20 @@ export interface WindowVisibilityMessage extends MsgBase {
 export interface WindowClosedMessage extends MsgBase {
   type: 'window_closed'
   window_id: number
+}
+
+/** The workspace (tab) a window belongs to — sent when its id is allocated,
+ *  before the window's figure. */
+export interface WindowWorkspaceMessage extends MsgBase {
+  type: 'window_workspace'
+  window_id: number
+  workspace_id: number
+}
+
+/** The backend has closed every window and dataset of a workspace. */
+export interface WorkspaceClosedMessage extends MsgBase {
+  type: 'workspace_closed'
+  workspace_id: number
 }
 
 /** Per-window compute lifecycle — start/stop bracket a long backend compute
@@ -202,6 +220,12 @@ export interface PhaseSetupMessage extends MsgBase {
   solve?: { available: boolean, state: 'none' | 'solving' | 'done' | 'error', note: string }
   spots: boolean
   spots_apply: boolean
+  /** Whether the strongest spots carry their Miller indices, and in which
+   *  form: four-index on hexagonal axes. */
+  labels: boolean
+  label_indices: 'hkl' | 'hkil'
+  /** Master-pattern resolutions painted so far, of `total`, coarsest first. */
+  fill?: { done: number, total: number }
 }
 
 export interface MetadataMessage extends MsgBase {
@@ -386,6 +410,8 @@ export interface ConsoleVarEntry extends ConsoleVarKind {
 export interface ConsoleVarsMessage extends MsgBase {
   type: 'console_vars'
   vars: ConsoleVarEntry[]
+  /** The workspace whose console sent this; every console message has it. */
+  workspace_id?: number | null
 }
 
 export interface ConsoleCompletionsMessage extends MsgBase {
@@ -1108,6 +1134,12 @@ export interface WizardEventMessage extends MsgBase {
     // EBSD Indexing: the dictionary-ready ack and the live best-match readout.
     | 'ebsd_dictionary_ready'
     | 'ebsd_match'
+    // EBSD Strain: the scan's fit finished, and how many points it fitted.
+    | 'ebsd_strain_done'
+    // EBSD Strain: the fit stopped (a window closed, a second Run) or failed.
+    | 'ebsd_strain_stopped'
+    // EBSD Strain: the geometry the scan records, filled into the caret.
+    | 'ebsd_strain_setup'
     // The Examples menu's contents, from em-database.
     | 'example_catalogue'
     // Fit wizard: the component palette's sampled shapes (once, on open) and
@@ -1180,6 +1212,8 @@ export type PlotAppMessage =
   | ToolbarConfigMessage
   | WindowVisibilityMessage
   | WindowClosedMessage
+  | WindowWorkspaceMessage
+  | WorkspaceClosedMessage
   | WindowComputingMessage
   | WindowTitleMessage
   | StateUpdateMessage

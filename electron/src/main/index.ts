@@ -63,6 +63,7 @@ function surfaceMainProcessCrash(kind: string, err: unknown): void {
       win.webContents.send('spyde:message', {
         type: 'error',
         text: `Unexpected background error (${kind}) — the app is still running.`,
+        details: detail,
       })
     }
   } catch { /* never let the crash handler itself throw */ }
@@ -289,6 +290,19 @@ function createWindow(): BrowserWindow {
 
   // Help → Record Screen: this window records itself, with no source picker.
   registerScreenRecorder(win)
+
+  // Workspace keys. Caught here rather than in the page because a figure's
+  // iframe swallows key events while it has focus; prevented so the page never
+  // sees them too.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.alt) return
+    let command: string | null = null
+    if (input.control && input.key === 'Tab') command = input.shift ? 'previous' : 'next'
+    else if ((input.control || input.meta) && !input.shift && input.key.toLowerCase() === 't') command = 'new'
+    if (command === null) return
+    event.preventDefault()
+    win?.webContents.send('spyde:workspace_command', command)
+  })
 
   // Once the renderer frame has loaded (and its ipcRenderer listener is live),
   // flush any messages the backend emitted during startup. A fresh reload resets
@@ -581,11 +595,14 @@ app.whenReady().then(async () => {
         'deleting it forces a clean re-sync on next launch.'
       // Drive the SAME blocking overlay the backend-death path uses (it now
       // renders the last raw-output lines), plus an error status line.
-      sendToRenderer({ type: 'error', text: 'Python environment setup failed' })
+      sendToRenderer({ type: 'error', text: 'Python environment setup failed', details: detail })
       sendToRenderer({ type: 'backend_exited', code: null, reason: text })
       return null
     }
-    sendToRenderer({ type: 'error', text: `Python environment setup failed: ${detail}` })
+    sendToRenderer({
+      type: 'error', text: `Python environment setup failed: ${detail}`,
+      details: String(err?.stack ?? detail),
+    })
     return { cmd: ['uv', 'run', 'python', '-m', 'spyde'], cwd: projectRoot }
   })
 

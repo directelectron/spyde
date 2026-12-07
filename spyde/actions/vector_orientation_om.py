@@ -24,7 +24,8 @@ import logging
 
 import numpy as np
 
-from de_shell.ipc import emit, emit_status, emit_error
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from spyde.actions._common import reciprocal_radius as _reciprocal_radius
 
@@ -302,7 +303,10 @@ def vom_generate_library(session, plot, payload) -> None:
             finally:
                 panel.stop_filling()
             n_orientations = sum(int(m.zone_axes.shape[0]) for m in fitter._maps)
-            note = _coarsened_step_note(fitter, phases, float(resolution))
+            from spyde.crystal_phase import symmetry_notes
+            note = "; ".join(n for n in (
+                symmetry_notes(phases),
+                _coarsened_step_note(fitter, phases, float(resolution))) if n) or None
 
             # The correlation surface the matcher picks its answer off, one
             # triangle per phase. A single best number cannot say whether the
@@ -341,7 +345,8 @@ def vom_generate_library(session, plot, payload) -> None:
             emit_error(f"Generate Library failed: {e}")
             log.exception("Generate Library failed")
             emit({"type": "vom_library_ready", "window_id": getattr(src, "window_id", None),
-                  "ok": False, "error": str(e)})
+                  "ok": False, "error": str(e),
+                  "details": error_details(e)})
 
     from spyde.actions.lifecycle import run_on_worker
     run_on_worker(session, _work, name="vom-generate-library")

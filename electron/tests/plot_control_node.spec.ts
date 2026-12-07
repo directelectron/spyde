@@ -3,9 +3,9 @@
  *
  *  1  the Rebin caret separates its scan fields from its diffraction fields
  *     with a "|": Scan X  Scan Y | Diffraction X  Diffraction Y;
- *  2  after binning the scan along x, the dock's shape chip and axes table
- *     describe the Binned node (nav 12 × 24, x scale 2), and switching back to
- *     the root describes the root again.
+ *  2  binning the scan along x opens a new dataset; the dock's shape chip and
+ *     axes table describe it (nav 12 × 24, x scale 2), and clicking back to the
+ *     source's window describes the source again.
  *
  * Screenshots land in electron/<PLOT_CONTROL_SHOTS or plot_control_shots>/.
  */
@@ -55,7 +55,7 @@ test('1: the Rebin caret puts a "|" between the scan and diffraction fields', as
   await expect(flyout.getByTestId('param-separator')).toHaveText('|')
 })
 
-test('2: the dock describes the Binned node, then the root again', async () => {
+test('2: the dock describes the binned dataset, then the source again', async () => {
   await expect(page.getByText('nav 24 × 24 · sig 32 × 32')).toBeVisible()
   await expect(scanXScale()).toHaveText('1.00')
 
@@ -66,15 +66,21 @@ test('2: the dock describes the Binned node, then the root again', async () => {
   await flyout.getByTestId('param-scale_x').fill('1')
   await flyout.getByTestId('param-scale_y').fill('1')
   await page.getByTestId('action-run').click()
-  await expect(page.getByTestId('tree-node-Binned')).toBeVisible({ timeout: 30_000 })
+  await waitForSubwindowCount(page, 4, 30_000)
   await page.waitForTimeout(1500)
-  await shot('02-dock-binned-node.png')
+  const binned = page.getByTestId('subwindow')
+    .filter({ has: page.getByTestId('window-breadcrumb').filter({ hasText: /^S-.*\(binned\)/ }) })
+  await binned.getByTestId('subwindow-title').click()
+  await raiseWindow(binned)
+  await shot('02-dock-binned-dataset.png')
 
   await expect(page.getByText('nav 12 × 24 · sig 32 × 32')).toBeVisible({ timeout: 15_000 })
   await expect(scanXScale()).toHaveText('2.00')
 
-  await page.getByTestId('tree-node-root').click()
+  const source = sigWindow(page)
+  await source.getByTestId('subwindow-title').click()
+  await raiseWindow(source)
   await expect(page.getByText('nav 24 × 24 · sig 32 × 32')).toBeVisible({ timeout: 15_000 })
   await expect(scanXScale()).toHaveText('1.00')
-  await shot('03-dock-root-node.png')
+  await shot('03-dock-source-dataset.png')
 })

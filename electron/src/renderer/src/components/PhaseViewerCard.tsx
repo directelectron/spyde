@@ -9,10 +9,16 @@
  *
  * Numbers commit on Enter or blur rather than per keystroke: each commit
  * moves the detector, and a half-typed value is not a set-up anyone means.
+ *
+ * The card shows its three panes the moment it opens, as outlines, and the
+ * figure lands over them once the first, coarse simulation is done; a bar
+ * along the bottom of the panes follows the finer ones filling in.
  */
 import React from 'react'
+import { CopyableError } from './CopyableError'
 import type { PhaseSetupMessage, PhaseSetupField } from '../kernel/protocol'
 import { SeamlessFigureFrame } from './ReportFigureCell'
+import { Toggle } from './WizardShell'
 
 /** The figure's size; matches phase_viewer.FIGURE_SIZE. */
 const FIGURE_W = 744
@@ -22,6 +28,7 @@ export type PhaseSetupChange =
   | { field: string, value: number }
   | { master: 'bands' | 'full' }
   | { spots: boolean }
+  | { labels: boolean }
   | { solve_pc: true }
 
 interface Props {
@@ -48,10 +55,14 @@ export function PhaseViewerCard({ phaseId, setup, figure, iframeRefs, replayStat
       </header>
 
       <div style={S.figure}>
-        {figure
-          ? <SeamlessFigureFrame figId={figure.figId} filePath={figure.filePath}
+        <PaneOutlines phaseId={phaseId} />
+        {figure && (
+          <div style={S.figureLayer}>
+            <SeamlessFigureFrame figId={figure.figId} filePath={figure.filePath}
               title={figure.title} iframeRefs={iframeRefs} replayState={replayState} />
-          : <span style={S.muted}>Simulating…</span>}
+          </div>
+        )}
+        <FillBar phaseId={phaseId} fill={figure ? setup?.fill : undefined} />
       </div>
 
       {setup && <SetupForm setup={setup} phaseId={phaseId} onChange={onChange} />}
@@ -77,17 +88,25 @@ function SetupForm({ setup, phaseId, onChange }: {
           options={[['bands', 'Kinematic bands'], ['full', 'Full simulation']]}
           disabled={{ full: !full.available || !full.applies || full.state === 'computing' }}
           onPick={(master) => onChange({ master: master as 'bands' | 'full' })} />
-        {fullHint && <span style={S.muted} data-testid={`phase-full-note-${phaseId}`}>{fullHint}</span>}
+        {fullHint && (full.state === 'error'
+          ? <span style={S.muted} data-testid={`phase-full-note-${phaseId}`}>
+              <CopyableError inline testid={`phase-full-error-${phaseId}`} message={fullHint} />
+            </span>
+          : <span style={S.muted} data-testid={`phase-full-note-${phaseId}`}>{fullHint}</span>)}
       </div>
 
       {/* Spots form in transmission; an EBSD screen sees only the bands. */}
       {setup.spots_apply && (
-        <label style={S.row}>
-          <input type="checkbox" checked={setup.spots} style={S.check}
-            onChange={(e) => onChange({ spots: e.currentTarget.checked })}
-            data-testid={`phase-spots-${phaseId}`} />
-          <span style={S.label}>Diffraction spots on the detector</span>
-        </label>
+        <div style={S.row}>
+          <Toggle testid={`phase-spots-${phaseId}`} checked={setup.spots}
+            label="Diffraction spots" onChange={(spots) => onChange({ spots })} />
+          {setup.spots && (
+            <Toggle testid={`phase-labels-${phaseId}`} checked={setup.labels}
+              label={`${setup.label_indices ?? 'hkl'} labels`}
+              title="Label the strongest spots with their Miller indices"
+              onChange={(labels) => onChange({ labels })} />
+          )}
+        </div>
       )}
 
       {/* The geometry is only needed to match real data, so it stays folded
@@ -131,12 +150,49 @@ function SetupForm({ setup, phaseId, onChange }: {
               )}
             </div>
           )}
-          {setup.solve?.note && (
-            <span style={setup.solve.state === 'error' ? S.solveWarn : S.muted}
-              data-testid={`phase-solve-note-${phaseId}`}>{setup.solve.note}</span>
+          {setup.solve?.note && (setup.solve.state === 'error'
+            ? <span style={S.solveWarn} data-testid={`phase-solve-note-${phaseId}`}>
+                <CopyableError testid={`phase-solve-error-${phaseId}`} message={setup.solve.note} />
+              </span>
+            : <span style={S.muted} data-testid={`phase-solve-note-${phaseId}`}>{setup.solve.note}</span>
           )}
         </>
       )}
+    </div>
+  )
+}
+
+/** The three panes as outlines, so the card has its shape the moment it
+ *  opens; the figure covers them once it has painted. */
+function PaneOutlines({ phaseId }: { phaseId: string }) {
+  return (
+    <div style={S.outlines} data-testid={`phase-skeleton-${phaseId}`} aria-hidden>
+      {[['Master pattern', S.sphereGlyph], ['Unit cell', S.cellGlyph],
+        ['Detector', S.detectorGlyph]].map(([title, glyph]) => (
+        <div key={title as string} style={S.pane}>
+          <span style={S.paneTitle}>{title as string}</span>
+          <span style={glyph as React.CSSProperties} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** How far the simulation has filled in: indeterminate until the figure
+ *  arrives, then one step per finer master pattern. Stays mounted with
+ *  `data-state` so a test can wait for "complete". */
+function FillBar({ phaseId, fill }: {
+  phaseId: string, fill?: { done: number, total: number }
+}) {
+  const complete = !!fill && fill.done >= fill.total
+  const fraction = fill && fill.total > 0 ? fill.done / fill.total : 0
+  return (
+    <div style={{ ...S.fillTrack, opacity: complete ? 0 : 1 }}
+      data-testid={`phase-fill-${phaseId}`} data-state={complete ? 'complete' : 'filling'}
+      role="progressbar" aria-label="Simulating"
+      aria-valuemin={0} aria-valuemax={fill?.total ?? 1} aria-valuenow={fill?.done ?? 0}>
+      <style>{'@keyframes spyde-phase-fill { from { margin-left: -30% } to { margin-left: 100% } }'}</style>
+      <div style={fill ? { ...S.fillBar, width: `${fraction * 100}%` } : S.fillPulse} />
     </div>
   )
 }
@@ -225,9 +281,34 @@ const S: Record<string, React.CSSProperties> = {
     fontSize: 13, width: 28, height: 24,
   },
   figure: {
-    position: 'relative', width: FIGURE_W, height: FIGURE_H, display: 'flex',
-    alignItems: 'center', justifyContent: 'center', background: '#11111b',
+    position: 'relative', width: FIGURE_W, height: FIGURE_H, background: '#11111b',
     borderRadius: 4, overflow: 'hidden',
+  },
+  figureLayer: { position: 'absolute', inset: 0, display: 'flex' },
+  outlines: { position: 'absolute', inset: 0, display: 'flex' },
+  pane: {
+    flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center',
+    justifyContent: 'center', gap: 10, position: 'relative',
+  },
+  paneTitle: { position: 'absolute', top: 6, fontSize: 10, color: '#6c7086' },
+  sphereGlyph: {
+    width: 150, height: 150, borderRadius: '50%', border: '1px solid #313244',
+    background: 'radial-gradient(circle at 40% 35%, #1e1e2e, #11111b 70%)',
+  },
+  cellGlyph: { width: 80, height: 80, border: '1px solid #313244' },
+  detectorGlyph: {
+    width: 190, height: 190, border: '1px solid #313244',
+    backgroundImage: 'radial-gradient(circle, #313244 2px, transparent 2.5px)',
+    backgroundSize: '38px 38px', backgroundPosition: 'center',
+  },
+  fillTrack: {
+    position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, background: '#1e1e2e',
+    transition: 'opacity 0.4s', pointerEvents: 'none', overflow: 'hidden',
+  },
+  fillBar: { height: '100%', background: '#89b4fa', transition: 'width 0.3s' },
+  fillPulse: {
+    height: '100%', width: '30%', background: '#89b4fa',
+    animation: 'spyde-phase-fill 1.2s ease-in-out infinite',
   },
   form: { display: 'flex', flexDirection: 'column', gap: 6 },
   row: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
@@ -267,7 +348,6 @@ const S: Record<string, React.CSSProperties> = {
     background: '#89b4fa', color: '#11111b', border: 'none', fontSize: 10,
     padding: '3px 10px', fontWeight: 700, cursor: 'pointer',
   },
-  check: { accentColor: '#89b4fa', width: 14, height: 14, margin: 0 },
   disclosure: {
     display: 'flex', alignItems: 'center', gap: 10, background: 'none', border: 'none',
     borderTop: '1px solid #313244', padding: '6px 0 0', color: '#a6adc8', fontSize: 10,

@@ -20,7 +20,7 @@ import os
 import threading
 
 from de_shell import ipc
-from de_shell.ipc import emit_error
+from spyde.backend.error_details import emit_error
 from spyde.actions.registry import STAGED_HANDLERS, resolve_staged
 from spyde.backend.tutorial_data import TUTORIAL_LOADERS
 
@@ -43,6 +43,7 @@ _TEST_ACTIONS = frozenset({
     "test_nav_drag", "test_aim_ready_position",
     "test_region_scrub", "test_add_second_navigator",
     "load_test_vectors", "run_test_orientation", "dump_dask_state",
+    "test_workspace_summary",
 })
 
 # The staged-action table (STAGED_HANDLERS) lives in spyde.actions.registry so
@@ -51,7 +52,29 @@ _TEST_ACTIONS = frozenset({
 
 class ActionRouterMixin:
     def dispatch_action(self, msg: dict) -> None:
-        """Route an action message from Electron to the appropriate handler."""
+        """Route an action message from Electron to the appropriate handler.
+
+        An action on a window runs in that window's workspace, so whatever it
+        opens joins the same tab even when another one is showing."""
+        action = msg.get("action")
+        payload = msg.get("payload", {}) or {}
+        if action == "workspace_activate":
+            self.activate_workspace(int(payload["workspace_id"]), payload.get("name"))
+            return
+        if action == "workspace_rename":
+            self.rename_workspace(int(payload["workspace_id"]), str(payload.get("name", "")))
+            return
+        if action == "workspace_close":
+            self.close_workspace(int(payload["workspace_id"]))
+            return
+        if action == "test_workspace_summary" and _TEST_ACTIONS_ENABLED:
+            import json
+            log.warning("[WORKSPACES] %s", json.dumps(self.workspace_summary()))
+            return
+        with self.in_workspace(self.workspace_of_window(msg.get("window_id"))):
+            self._route_action(msg)
+
+    def _route_action(self, msg: dict) -> None:
         action = msg.get("action")
         payload = msg.get("payload", {})
         window_id = msg.get("window_id")
@@ -87,7 +110,9 @@ class ActionRouterMixin:
                 if registry is None:
                     registry = self._tutorial_trees = {}
                 existing = registry.get(name)
-                if existing is not None and existing in self.signal_trees:
+                if (existing is not None and existing in self.signal_trees
+                        and getattr(existing, "workspace_id", None)
+                        == self.current_workspace_id()):
                     # Already open — this dataset is on screen; do nothing rather
                     # than stack a duplicate copy.
                     pass
@@ -229,6 +254,10 @@ class ActionRouterMixin:
             self._set_axis(plot, payload)
         elif action == "set_reciprocal_units":
             self._set_reciprocal_units(plot, payload)
+        elif action == "set_pattern_center":
+            self._set_pattern_center(plot, payload)
+        elif action == "show_pattern_center":
+            self._show_pattern_center(plot, payload)
         elif action == "set_metadata":
             self._set_metadata(plot, payload)
         elif action == "set_title":
@@ -564,17 +593,17 @@ class ActionRouterMixin:
 
     @property
     def console(self):
-        """Lazily-created math-console execution engine (one per session).
+        """The active workspace's math-console engine, created on first use.
 
-        Owns the persistent namespace + result registry and runs user cells on a
-        dedicated daemon thread (see spyde.backend.console). Created on first use
-        so an idle session pays nothing; shut down in Session.shutdown()."""
-        con = getattr(self, "_console", None)
-        if con is None:
+        Each workspace has its own: its own namespace, result registry and
+        daemon thread (see spyde.backend.console), bound to that workspace's
+        signals only. An idle workspace pays nothing; each is shut down when its
+        workspace closes, and all of them in Session.shutdown()."""
+        workspace = self._ensure_workspace(self.active_workspace_id)
+        if workspace.console is None:
             from spyde.backend.console import ConsoleSession
-            con = ConsoleSession(self)
-            self._console = con
-        return con
+            workspace.console = ConsoleSession(self, workspace_id=workspace.id)
+        return workspace.console
 
     def _handle_playback(self, payload: dict) -> None:
         """Play / pause / fast-forward the movie time navigator. Commands:

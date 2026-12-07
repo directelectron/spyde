@@ -22,7 +22,8 @@ import logging
 
 import numpy as np
 
-from de_shell.ipc import emit, emit_status, emit_error
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error
 from spyde.actions.context import src_plot_tree as _src_plot_tree, current_signal as _current_signal
 from spyde.corners import DEFAULT_CORNER_FRACTION
 

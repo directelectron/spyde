@@ -42,7 +42,8 @@ import threading
 import numpy as np
 
 from de_shell import ipc
-from de_shell.ipc import emit_status, emit_error
+from de_shell.ipc import emit_status
+from spyde.backend.error_details import emit_error
 
 from spyde.signals.multiangle import MULTIANGLE_METADATA
 

@@ -17,7 +17,8 @@
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
 import { useDebouncedAction, useWizardEvent } from './wizardHooks'
-import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures } from './SamplePhases'
+import type { ErrorInfo } from '../kernel/errorCopy'
+import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures, phasesStatus } from './SamplePhases'
 
 const TABS = ['Load', 'Library', 'Refine', 'Run'] as const
 type Tab = typeof TABS[number]
@@ -64,9 +65,12 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   const [grainThreshold, setGrainThreshold] = React.useState(saved?.grainThreshold ?? 5.0)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
   const [fit, setFit] = React.useState<VomFit | null>(null)
-  const [status, setStatus] = React.useState(
-    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Maps.'
-                    : 'Add a phase to begin.')
+  // Null until something has been run: the phases' own state says what is next.
+  const [status, setStatus] = React.useState<string | null>(
+    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Maps.' : null)
+  // A failed library build, kept for the footer's Copy (it shows while the status
+  // still says so).
+  const [statusError, setStatusError] = React.useState<ErrorInfo | null>(null)
 
   // Persist the state for this window on every change so reopening restores it.
   React.useEffect(() => {
@@ -83,14 +87,17 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   // The library builds off-thread; its reply is what ends "Generating library…".
   useWizardEvent('spyde:vom_library_ready', windowId, (detail) => {
     if (detail.ok) {
-      // A note says the library was built coarser than asked, to fit in memory.
+      // A note says the library was built coarser than asked, to fit in memory,
+      // or that a phase's symmetry was found from its atoms.
       setStatus(`Library ready (${Number(detail.n_templates ?? 0).toLocaleString()} templates) — `
         + 'move the crosshair to refine, or Compute Maps.'
         + (detail.note ? ` ${String(detail.note)}.` : ''))
     } else {
       setLibReady(false)
       setTab('Library')
-      setStatus(`Library failed: ${String(detail.error ?? 'unknown error')}`)
+      const failure = `Library failed: ${String(detail.error ?? 'unknown error')}`
+      setStatus(failure)
+      setStatusError({ message: failure, details: detail.details == null ? null : String(detail.details) })
     }
   })
 
@@ -134,7 +141,8 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
 
   return (
     <WizardShell testid="vector-orientation-wizard" title="Vector Orientation Mapping" posStyle={caretPos}
-      onClose={onClose} closeTestid="vom-close" status={status} statusTestid="vom-status">
+      onClose={onClose} closeTestid="vom-close" status={status ?? phasesStatus(phases)} statusTestid="vom-status"
+      statusError={statusError}>
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `vom-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
 

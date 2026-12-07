@@ -27,6 +27,7 @@ import {
   SIGNAL_REF_DRAG_MIME, CONSOLE_VAR_DRAG_MIME, WORKFLOW_NODE_DRAG_MIME,
 } from '../kernel/dnd'
 import { ConsolePreviewPanel } from './ConsolePreviewPanel'
+import { CopyErrorButton } from './CopyableError'
 
 // One-time keyframes for the busy spinner (shared name/shape with StatusBar's;
 // guarded so mounting both never double-injects).
@@ -209,6 +210,14 @@ export function ConsoleBar() {
 
   // Collapse the traceback panel whenever a new result comes in.
   useEffect(() => { setTracebackOpen(false) }, [lastResult?.execId])
+  // Another workspace, another console: a cell left running in the tab just
+  // left will never answer this one, and its preview and completions are not
+  // this tab's.
+  useEffect(() => {
+    setBusy(false)
+    setCompletions(null)
+    setPreviewContent(null)
+  }, [state.activeWorkspaceId])
 
   // Keep the overlay's horizontal offset locked to the input's scrollLeft. Read
   // inside rAF because the browser autoscrolls the caret AFTER the event that
@@ -587,7 +596,12 @@ export function ConsoleBar() {
             >
               error{lastResult.error ? `: ${truncate(lastResult.error, 100)}` : ''}
             </button>
-          ) : (
+          ) : null}
+          {!lastResult.ok && (
+            <CopyErrorButton testid="console-error-copy"
+              error={{ message: lastResult.error || 'Console error', details: lastResult.traceback }} />
+          )}
+          {lastResult.ok && (
             <span data-testid="console-echo" style={styles.echoText}>
               {lastResult.stdout && (
                 <span style={styles.echoStdout}>{truncate(lastResult.stdout, 160)}  </span>

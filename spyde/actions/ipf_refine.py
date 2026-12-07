@@ -28,27 +28,9 @@ GRID_N = 96      # heatmap raster resolution per phase
 
 def _triangle_xy(phase):
     """(edge_xy (M,2), label_xy (K,2), labels) for the phase's fundamental sector."""
-    from orix.projections import StereographicProjection
-    from pyxem.signals.indexation_results import (
-        _closed_edges_in_hemisphere, _get_ipf_axes_labels,
-    )
-    s = StereographicProjection()
-    sector = phase.point_group.fundamental_sector
-    edges = _closed_edges_in_hemisphere(sector.edges, sector)
-    ex, ey = s.vector2xy(edges)
-    xy_edges = np.vstack((np.atleast_1d(ex), np.atleast_1d(ey))).T.astype(float)
-    try:
-        raw = _get_ipf_axes_labels(sector.vertices, symmetry=phase.point_group)
-        labels = [str(l).replace("$", "") for l in raw]
-        lx, ly = s.vector2xy(sector.vertices)
-        lx = np.atleast_1d(np.array(lx, float))
-        ly = np.atleast_1d(np.array(ly, float))
-        cx, cy = float(lx.mean()), float(ly.mean())
-        D = 0.16
-        label_xy = np.vstack([lx + D * (lx - cx), ly + D * (ly - cy)]).T
-    except Exception:
-        labels, label_xy = [], np.empty((0, 2))
-    return xy_edges, label_xy, labels
+    from spyde.signals.orientation_map import ipf_triangle_xy
+
+    return ipf_triangle_xy(phase, label_offset=0.16)
 
 
 def build_phase_ipf(sim) -> list[dict]:
@@ -73,6 +55,10 @@ def _panel_geometry(phase) -> dict:
     # the margin has to hold half a "[1 0 1]" sideways, which at the
     # panel's size is about an eighth of its width, and less vertically.
     bound_xy = np.vstack([tri_xy, label_xy]) if len(label_xy) else tri_xy
+    if bound_xy.size == 0:
+        raise ValueError(f"phase {getattr(phase, 'name', '')!r} has no inverse pole "
+                         f"figure sector to draw (point group "
+                         f"{getattr(phase.point_group, 'name', '?')})")
     mins, maxs = bound_xy.min(0), bound_xy.max(0)
     pad = np.array([0.14, 0.08]) * (maxs - mins + 1e-9)
     mins, maxs = mins - pad, maxs + pad

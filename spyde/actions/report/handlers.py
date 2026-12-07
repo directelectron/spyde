@@ -25,6 +25,7 @@ import logging
 import numpy as np
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 from spyde.actions.figure_window import emit_figure
 from spyde.actions.report.figure_builder import (
     ReportFigureController, build_cell_figure,
@@ -631,7 +632,7 @@ class ReportManager:
                                                   interactive=interactive)
         except Exception as e:
             log.exception("report figure build failed for cell %s: %s", cell.id, e)
-            ipc.emit_error(f"Report figure build failed: {e}")
+            emit_error(f"Report figure build failed: {e}")
             return
         # Attach a pointer_up drag-persist handler to each annotation widget and
         # keep the wiring alive on the manager (replaced wholesale each rebuild, so
@@ -656,7 +657,7 @@ class ReportManager:
         # _edit_wiring keep-alive list so nothing is GC'd (dropped on next rebuild).
         if interactive:
             self._wire_selection_handlers(cell.id, fig)
-        wid = self.session.next_window_id()
+        wid = self.session.next_window_id(in_workspace=False)
         ctrl = ReportFigureController(self.session, self, cell.id, wid, fig=fig)
         reg = getattr(self.session, "register_window_controller", None)
         if reg is not None:
@@ -682,7 +683,7 @@ class ReportManager:
         fig_id, html = explorer
         self._edit_wiring.pop(cell.id, None)
         self._ann_widgets.pop(cell.id, None)
-        wid = self.session.next_window_id()
+        wid = self.session.next_window_id(in_workspace=False)
         self._window_by_cell[cell.id] = int(wid)
         self._offline.discard(cell.id)
         ipc.emit({
@@ -2107,11 +2108,11 @@ def report_set_theme(session, plot, payload) -> None:
     changed, so a partial payload must not reset the other eleven."""
     mgr = _manager(session)
     if mgr.doc is None:
-        ipc.emit_error("report_set_theme: no open report.")
+        emit_error("report_set_theme: no open report.")
         return
     patch = payload.get("theme")
     if not isinstance(patch, dict):
-        ipc.emit_error("report_set_theme: no theme.")
+        emit_error("report_set_theme: no theme.")
         return
     merged = dict(normalize_theme(getattr(mgr.doc, "theme", None)))
     # Only keys the patch actually carries — normalize_theme would otherwise
@@ -2127,14 +2128,14 @@ def report_theme_set_default(session, plot, payload) -> None:
     """Persist the OPEN document's theme as the default for every new deck."""
     mgr = _manager(session)
     if mgr.doc is None:
-        ipc.emit_error("report_theme_set_default: no open report.")
+        emit_error("report_theme_set_default: no open report.")
         return
     theme = normalize_theme(getattr(mgr.doc, "theme", None))
     try:
         session._settings[_DEFAULT_THEME_KEY] = theme
         session._save_settings()
     except Exception as e:
-        ipc.emit_error(f"Saving the default theme failed: {e}")
+        emit_error(f"Saving the default theme failed: {e}")
         return
     ipc.emit_status("Saved as your default deck theme")
 
@@ -2146,7 +2147,7 @@ def report_theme_reset(session, plot, payload) -> None:
     you on a customised default would give you no way back to the stock one."""
     mgr = _manager(session)
     if mgr.doc is None:
-        ipc.emit_error("report_theme_reset: no open report.")
+        emit_error("report_theme_reset: no open report.")
         return
     mgr.doc.theme = dict(THEME_DEFAULTS)
     mgr.doc.touch()
@@ -2158,7 +2159,7 @@ def report_theme_use_default(session, plot, payload) -> None:
     """Apply the user's saved default theme to the OPEN document."""
     mgr = _manager(session)
     if mgr.doc is None:
-        ipc.emit_error("report_theme_use_default: no open report.")
+        emit_error("report_theme_use_default: no open report.")
         return
     mgr.doc.theme = _saved_default_theme(session)
     mgr.doc.touch()
@@ -2169,13 +2170,13 @@ def report_theme_use_default(session, plot, payload) -> None:
 def report_open(session, plot, payload) -> None:
     path = payload.get("path")
     if not path:
-        ipc.emit_error("report_open: no path.")
+        emit_error("report_open: no path.")
         return
     mgr = _manager(session)
     try:
         doc, assets = read_report(path)
     except Exception as e:
-        ipc.emit_error(f"Opening report failed: {e}")
+        emit_error(f"Opening report failed: {e}")
         return
     mgr.close_windows()
     mgr.doc = doc
@@ -2258,7 +2259,7 @@ def report_open(session, plot, payload) -> None:
     # rather than leaving them to discover the dead Edit button.
     broken = [c for c in doc.cells if c.spec_error]
     if broken:
-        ipc.emit_error(
+        emit_error(
             f"Report opened, but {len(broken)} figure(s) could not be loaded and "
             f"are shown as static images (their saved recipe was corrupt): "
             f"{', '.join(c.caption or c.id for c in broken)}.")
@@ -2321,11 +2322,11 @@ def report_save(session, plot, payload) -> None:
     within a short timeout so a save NEVER hangs or fails for want of pixels."""
     mgr = _manager(session)
     if not mgr.open:
-        ipc.emit_error("report_save: no open report.")
+        emit_error("report_save: no open report.")
         return
     path = payload.get("path") or mgr.path
     if not path:
-        ipc.emit_error("report_save: no path (use Save As).")
+        emit_error("report_save: no path (use Save As).")
         return
     mgr.path = path
     harvest_snapshots(session, mgr,
@@ -2373,7 +2374,7 @@ def _finish_save(session, mgr: ReportManager, path: str,
         mgr.doc.touch()
         write_report(mgr.doc, path, assets=assets, snapshots=snapshots)
     except Exception as e:
-        ipc.emit_error(f"Saving report failed: {e}")
+        emit_error(f"Saving report failed: {e}")
         return
     mgr.path = path
     mgr.dirty = False
@@ -2383,7 +2384,7 @@ def _finish_save(session, mgr: ReportManager, path: str,
     # reporting a clean save and letting them discover a blank figure on reload.
     dropped = mgr._dropped_assets
     if dropped:
-        ipc.emit_error(
+        emit_error(
             f"Report saved, but {len(dropped)} figure(s) could not be rendered and "
             f"were saved without an image (they may reload blank if their data is "
             f"unavailable): {', '.join(c.caption or c.id for c in dropped)}.")
@@ -2395,11 +2396,11 @@ def report_save_as_template(session, plot, payload) -> None:
     ready to be filled). Marks the doc template=True for the saved copy."""
     mgr = _manager(session)
     if not mgr.open:
-        ipc.emit_error("report_save_as_template: no open report.")
+        emit_error("report_save_as_template: no open report.")
         return
     path = payload.get("path")
     if not path:
-        ipc.emit_error("report_save_as_template: no path.")
+        emit_error("report_save_as_template: no path.")
         return
     # A template keeps the cell structure but ships placeholders (no baked
     # pixels), so filling it later starts from an empty drop zone. It preserves
@@ -2426,7 +2427,7 @@ def report_save_as_template(session, plot, payload) -> None:
     try:
         write_report(template_doc, path, assets=assets)
     except Exception as e:
-        ipc.emit_error(f"Saving template failed: {e}")
+        emit_error(f"Saving template failed: {e}")
         return
     ipc.emit({"type": "report_saved", "path": path})
     mgr.emit_state()
@@ -2442,7 +2443,7 @@ def report_add_cell(session, plot, payload) -> None:
     mgr = _ensure_open(session)
     cell_type = str(payload.get("cell_type", "markdown"))
     if cell_type != "markdown":
-        ipc.emit_error(f"report_add_cell: unsupported cell_type {cell_type!r}.")
+        emit_error(f"report_add_cell: unsupported cell_type {cell_type!r}.")
         return
     cell = Cell(id=new_cell_id(), cell_type="markdown",
                 source=str(payload.get("source", "") or ""))
@@ -2506,11 +2507,11 @@ def _decode_image_payload(raw, ext_raw, verb: str):
     verbs. Returns ``(data, ext)`` or ``None`` after emitting the error."""
     data = _decode_data_url(raw) if raw else None
     if not data:
-        ipc.emit_error(f"{verb}: no / undecodable image data.")
+        emit_error(f"{verb}: no / undecodable image data.")
         return None
     if len(data) > _IMAGE_CELL_MAX_BYTES:
         mb = _IMAGE_CELL_MAX_BYTES / (1024 * 1024)
-        ipc.emit_error(
+        emit_error(
             f"Image is too large ({len(data) / (1024 * 1024):.1f} MB) — the limit "
             f"is {mb:.0f} MB. Resize it and try again.")
         return None
@@ -2560,10 +2561,10 @@ def report_set_cell_image(session, plot, payload) -> None:
     mgr = _ensure_open(session)
     cell = mgr.doc.cell_by_id(payload.get("cell_id"))
     if cell is None:
-        ipc.emit_error("report_set_cell_image: unknown cell.")
+        emit_error("report_set_cell_image: unknown cell.")
         return
     if cell.cell_type not in ("split", "figure", "image", "markdown"):
-        ipc.emit_error(
+        emit_error(
             f"report_set_cell_image: cell is a {cell.cell_type!r}, which has no "
             f"figure slot to fill.")
         return
@@ -2685,19 +2686,19 @@ def report_set_split_figure(session, plot, payload) -> None:
     concept, not a split side.)"""
     mgr = _manager(session)
     if not mgr.open:
-        ipc.emit_error("report_set_split_figure: no open report.")
+        emit_error("report_set_split_figure: no open report.")
         return
     cell = mgr.doc.cell_by_id(payload.get("cell_id"))
     if cell is None or cell.cell_type != "split":
-        ipc.emit_error("report_set_split_figure: not a split cell.")
+        emit_error("report_set_split_figure: not a split cell.")
         return
     src = _resolve_source_plot(session, payload.get("source_window_id"))
     if src is None:
-        ipc.emit_error("report_set_split_figure: source window not found.")
+        emit_error("report_set_split_figure: source window not found.")
         return
     snap = _snapshot_plot(src)
     if snap is None:
-        ipc.emit_error(
+        emit_error(
             "report_set_split_figure: source window has no image to snapshot.")
         return
     spec, snap_map = snap
@@ -3145,7 +3146,7 @@ def report_add_figure(session, plot, payload) -> None:
     mgr = _ensure_open(session)
     src = _resolve_source_plot(session, payload.get("source_window_id"))
     if src is None:
-        ipc.emit_error("report_add_figure: source window not found.")
+        emit_error("report_add_figure: source window not found.")
         return
     vectors_mode = str(payload.get("vectors_mode", "") or "")
     # A drop targeting an existing SPLIT cell's figure side is always a static
@@ -3160,13 +3161,13 @@ def report_add_figure(session, plot, payload) -> None:
         # (static) or the scene3d point cloud. Say so plainly rather than
         # silently capturing the wrong thing (the map window's image, or a
         # points sphere where the user dragged a density one).
-        ipc.emit_error("report_add_figure: only the 3-D Points IPF view can be "
+        emit_error("report_add_figure: only the 3-D Points IPF view can be "
                        "captured into a report — switch to [3D] · [Points].")
         return
     if _view == "3d":
         snap = _snapshot_scene3d(session, src)
         if snap is None:
-            ipc.emit_error("report_add_figure: source window has no 3-D "
+            emit_error("report_add_figure: source window has no 3-D "
                            "orientation view to snapshot.")
             return
         vectors_mode = ""              # a scene cell never embeds the explorer
@@ -3205,7 +3206,7 @@ def report_add_figure(session, plot, payload) -> None:
                     return
         snap = _snapshot_plot(src)
         if snap is None:
-            ipc.emit_error("report_add_figure: source window has no image to snapshot.")
+            emit_error("report_add_figure: source window has no image to snapshot.")
             return
     spec, snap_map = snap
     spec.vectors_mode = vectors_mode

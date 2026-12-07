@@ -31,7 +31,8 @@ import os
 
 import numpy as np
 
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error
 
 from spyde import teach
 from spyde.actions.context import current_signal as _current_signal

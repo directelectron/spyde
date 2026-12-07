@@ -1173,7 +1173,7 @@ class BaseSignalTree:
         local: bool | None = None,
         **kwargs,
     ) -> BaseSignal | None:
-        from de_shell.ipc import emit_error
+        from spyde.backend.error_details import emit_error
         from spyde.actions.lifecycle import refuse_if_locked
 
         # Same lock as add_node — refuse BEFORE running the transformation, so a
@@ -1458,7 +1458,7 @@ class BaseSignalTree:
                      "_orientation_overlay"):
             if hasattr(self, attr):
                 setattr(self, attr, None)
-        for wiz_attr in ("_om_wizard", "_vom_wizard", "_ebsd_wizard",
+        for wiz_attr in ("_om_wizard", "_vom_wizard", "_ebsd_wizard", "_ebsd_strain",
                          "_seg_wizard", "_drift_wizard",
                          "_om_ipf_panel", "_vom_ipf_panel"):
             wiz = getattr(self, wiz_attr, None)

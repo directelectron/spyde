@@ -150,7 +150,7 @@ class TemplateWizard(WizardController):
 def mywiz_open(session, plot, payload) -> None:
     src, tree = _src_plot_tree(session, plot)
     if src is None or tree is None:
-        from de_shell.ipc import emit_error
+        from spyde.backend.error_details import emit_error
         emit_error("My Wizard: no active dataset")
         return
     if getattr(tree, "diffraction_vectors", None) is None:
@@ -209,7 +209,7 @@ def mywiz_commit(session, plot, payload) -> None:
     src, tree = _src_plot_tree(session, plot)
     wiz = getattr(tree, "_mywiz", None) if tree is not None else None
     if wiz is None:
-        from de_shell.ipc import emit_error
+        from spyde.backend.error_details import emit_error
         emit_error("My Wizard: nothing to commit")
         return
     wiz.commit()

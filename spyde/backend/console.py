@@ -42,6 +42,7 @@ import threading
 import traceback
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -75,14 +76,19 @@ def _sanitize_identifier(name: str, fallback: str = "sig") -> str:
 class ConsoleSession:
     """The math-console execution engine, owned by :class:`Session`.
 
-    One instance per session (lazily created via ``session.console``). Holds the
-    persistent namespace, the result registry, the auto-exposed signal bindings,
-    and the single console worker thread. Shut down via :meth:`shutdown` from
-    ``Session.shutdown``.
+    One instance per workspace (lazily created via ``session.console``). Holds
+    the persistent namespace, the result registry, the auto-exposed signal
+    bindings, and the single console worker thread. Shut down via
+    :meth:`shutdown` when its workspace closes or from ``Session.shutdown``.
+
+    ``workspace_id`` limits the bindings to that workspace's trees and stamps
+    every message, so the renderer can drop one from a tab it is not showing.
+    ``None`` binds every tree of the session.
     """
 
-    def __init__(self, session) -> None:
+    def __init__(self, session, workspace_id: int | None = None) -> None:
         self._session = session
+        self.workspace_id = workspace_id
         # The persistent user namespace. Mutated ONLY on the console thread.
         self._ns: dict[str, object] = {}
         # Result registry: outN -> value, plus the ordered list of names the
@@ -275,6 +281,10 @@ class ConsoleSession:
                 break
             try:
                 if kind == "_stop":
+                    # The namespace may hold a closed workspace's data; an
+                    # engine that is still referenced must not keep it alive.
+                    self._ns.clear()
+                    self._bindings = {}
                     break
                 elif kind == "_init":
                     self._init_namespace()
@@ -331,8 +341,7 @@ class ConsoleSession:
         the (main-thread-owned) ``signal_trees`` list; list iteration of a plain
         Python list is atomic enough here, and the actual namespace mutation stays
         on this console thread. Runs on the console thread."""
-        session = self._session
-        trees = list(getattr(session, "signal_trees", []) or [])
+        trees = self._trees()
 
         # Remember what the namespace currently holds for each signal-binding name
         # so we can drop STALE ones (a closed tree's s1) after rebuilding — but
@@ -391,6 +400,13 @@ class ConsoleSession:
             self._ns.pop(stale, None)
 
         self._bindings = new_bindings
+
+    def _trees(self) -> list:
+        """The trees this console binds: its workspace's, or all of them."""
+        session = self._session
+        if self.workspace_id is None:
+            return list(getattr(session, "signal_trees", []) or [])
+        return list(session.workspace_trees(self.workspace_id))
 
     # ── exec / eval (IPython last-expression echo) ───────────────────────────
 
@@ -508,7 +524,7 @@ class ConsoleSession:
         payload["type"] = "console_preview_result"
         payload["preview_id"] = preview_id
         payload["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
-        self._dispatch(lambda: ipc.emit(payload))
+        self._emit(payload)
 
     def _do_nav_refresh(self) -> None:
         """Re-evaluate the last AUTO preview at the (new) navigator position —
@@ -559,11 +575,11 @@ class ConsoleSession:
         except Exception as e:
             log.debug("completion for %r failed: %s", prefix, e)
         matches = sorted(dict.fromkeys(matches))[:200]
-        self._dispatch(lambda: ipc.emit({
+        self._emit({
             "type": "console_completions",
             "complete_id": complete_id,
             "matches": matches,
-        }))
+        })
 
     def _resolve_dotted(self, expr: str):
         """Resolve ``a.b.c`` against the namespace using only ``getattr`` (no eval,
@@ -611,7 +627,7 @@ class ConsoleSession:
         # Tell the renderer the bound name so it can insert it at the caret (the
         # Workflow-node → console drop; previously the name never reached the
         # frontend, so the drop bound the node but inserted nothing).
-        self._dispatch(lambda: ipc.emit({"type": "console_node_bound", "name": name}))
+        self._emit({"type": "console_node_bound", "name": name})
         self._dispatch(lambda: ipc.emit_status(f"Console: bound {name}"))
 
     def _do_remove_var(self, name: str) -> None:
@@ -669,9 +685,10 @@ class ConsoleSession:
                 # _add_signal calls session._notify_console_trees_changed(), which
                 # posts a binding refresh back onto the console thread — so the new
                 # tree picks up a positional alias + chip automatically.
-                self._session._add_signal(prepared, source_path=None)
+                self._session._add_signal(prepared, source_path=None,
+                                          workspace_id=self.workspace_id)
             except Exception as e:  # noqa: BLE001
-                ipc.emit_error(f"Console: failed to open window: {e}")
+                emit_error(f"Console: failed to open window: {e}")
                 log.exception("console materialise failed")
 
         self._dispatch(_open)
@@ -794,8 +811,7 @@ class ConsoleSession:
             desc["window_ids"] = None
             vars_list.append(desc)
 
-        payload = {"type": "console_vars", "vars": vars_list}
-        self._dispatch(lambda: ipc.emit(payload))
+        self._emit({"type": "console_vars", "vars": vars_list})
 
     def _tree_window_ids(self, tree):
         """The MDI window ids currently displaying *tree*. Reads the session's
@@ -860,6 +876,12 @@ class ConsoleSession:
             "duration_ms": round(float(duration_ms), 3),
             "result": result,
         }
+        self._emit(payload)
+
+    def _emit(self, payload: dict) -> None:
+        """Emit a console message, stamped with this console's workspace, from
+        the main thread."""
+        payload = {**payload, "workspace_id": self.workspace_id}
         self._dispatch(lambda: ipc.emit(payload))
 
     def _dispatch(self, fn) -> None:

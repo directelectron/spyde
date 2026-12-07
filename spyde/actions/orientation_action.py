@@ -17,7 +17,8 @@ import logging
 import numpy as np
 import hyperspy.api as hs
 
-from de_shell.ipc import emit, emit_status, emit_error
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree, current_signal as _current_signal
 from spyde.actions._common import reciprocal_radius as _reciprocal_radius
 
@@ -378,14 +379,20 @@ def om_generate_library(session, plot, payload) -> None:
                 overlay=overlay, refine_ipf=refine_ipf,
                 voltage=voltage, recip_r=recip_r,
             )
+            # A phase whose file claimed no symmetry had it found from its
+            # atoms; say so, since the library is not what the file said.
+            from spyde.crystal_phase import symmetry_notes
+            note = symmetry_notes(phases)
             emit_status(f"Orientation: library ready ({n_templates} templates, "
-                        f"{len(phases)} phase(s)) — move the crosshair to refine")
+                        f"{len(phases)} phase(s)) — move the crosshair to refine"
+                        + (f". {note}" if note else ""))
             emit({"type": "om_library_ready", "window_id": getattr(src, "window_id", None),
-                  "ok": True, "n_templates": n_templates})
+                  "ok": True, "n_templates": n_templates, "note": note})
         except Exception as e:
             emit_error(f"Generate Library failed: {e}")
             emit({"type": "om_library_ready", "window_id": getattr(src, "window_id", None),
-                  "ok": False, "error": str(e)})
+                  "ok": False, "error": str(e),
+                  "details": error_details(e)})
             log.exception("Generate Library failed")
 
     from spyde.actions.lifecycle import run_on_worker
