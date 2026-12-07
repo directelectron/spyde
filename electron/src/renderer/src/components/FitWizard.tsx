@@ -368,8 +368,8 @@ export function FitWizard({ caretPos, windowId, sendAction, onClose }: Props) {
                         )}
                       </div>
 
-                      {/* exspy is an optional extra, so say which one and how
-                          — an ImportError on a package the user has never
+                      {/* If exspy is missing, say what to install — an
+                          ImportError on a package the user has never
                           heard of is not actionable. */}
                       {!eels.exspy && (
                         <span data-testid="fit-edge-no-exspy"

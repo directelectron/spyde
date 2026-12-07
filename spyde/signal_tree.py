@@ -1321,12 +1321,14 @@ class BaseSignalTree:
             return []
         return [child for child in node.children.values() if child.overlay]
 
-    def replace_overlay_static(self, node: SignalNode, **static) -> None:
+    def replace_overlay_static(self, node: SignalNode, depth=None, **static) -> None:
         """Merge new static arguments into an overlay's recipe and redraw.
 
         This is how a slider or a selection changes what an overlay draws:
         the recipe is rebuilt, the readers holding the old one are dropped,
-        and the navigator re-runs its current position."""
+        and the navigator re-runs its current position. ``depth``, when
+        given, replaces the navigation neighbourhood the function reads (see
+        :meth:`add_overlay`) — for a slider that widens or narrows it."""
         from dataclasses import replace
         from spyde.array_cache import drop_reader
         from spyde.drawing.overlays import refresh_overlays_for
@@ -1334,7 +1336,11 @@ class BaseSignalTree:
         recipe = node.signal._map_recipe
         merged = dict(recipe.static)
         merged.update(static)
-        node.signal._map_recipe = replace(recipe, static=merged)
+        changes = {"static": merged}
+        if depth is not None:
+            changes["depth"] = (tuple(int(v) for v in depth)
+                                if isinstance(depth, (tuple, list)) else int(depth))
+        node.signal._map_recipe = replace(recipe, **changes)
         for plot in list(self.signal_plots):
             drop_reader(plot, node.signal)
         refresh_overlays_for(self)

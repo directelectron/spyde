@@ -43,11 +43,30 @@ def ebsd_bands(frame, *, indexer, reflectors, detector, pc, correct, n_bands,
     euler, score = indexer.best(frame)
     segments, _weights = band_lines(euler, reflectors, detector, pc,
                                     max_bands=int(n_bands), **geometry)
-    zone_axes = (zone_axis_points(euler, reflectors.brightest(int(n_bands)),
+    zone_axes = (zone_axis_points(euler, drawn_reflectors(euler, reflectors, detector, pc,
+                                                          int(n_bands), geometry),
                                   detector, pc, **geometry)
                  if show_zone_axes else _NO_ZONE_AXES)
     return {"bands": {"data": segments, "linewidths": float(linewidth)},
             "zone": zone_axes, "match": (euler, score)}
+
+
+def drawn_reflectors(euler, reflectors, detector, pc, n_bands: int, geometry: dict):
+    """The reflectors whose bands :func:`band_lines` draws: those that cross
+    the detector, and the brightest *n_bands* of them. Zone axes are found
+    from these, so a circle marks a crossing of bands that are drawn."""
+    from de_ebsd.pipeline.ebsd.bands import Reflectors, band_lines
+
+    # band_lines reports each drawn band's weight; with weights set to the
+    # reflectors' indices it reports which reflectors cross the detector.
+    indexed = Reflectors(reflectors.normals, np.arange(len(reflectors), dtype=float),
+                         reflectors.widths, reflectors.hkl)
+    _segments, crossing = band_lines(euler, indexed, detector, pc, **geometry)
+    crossing = np.rint(crossing).astype(int)
+    brightest = crossing[np.argsort(reflectors.weights[crossing])[::-1][:max(1, n_bands)]]
+    keep = np.sort(brightest)
+    return Reflectors(reflectors.normals[keep], reflectors.weights[keep], reflectors.widths[keep],
+                      None if reflectors.hkl is None else reflectors.hkl[keep])
 
 
 def attach_ebsd_band_overlay(signal, indexer, reflectors, tree, *,

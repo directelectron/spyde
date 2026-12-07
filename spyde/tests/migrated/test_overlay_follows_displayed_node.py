@@ -20,8 +20,10 @@ from spyde.tests.migrated.test_center_zero_beam import (
     _off_center_4d, _signal_plot, _wait,
 )
 
+# Uncentered: the source overlay marks where each vector was found, and the
+# tests compare it with the result's vectors, which centering would move.
 FIND_VECTORS_PARAMS = {"sigma": 1.0, "kernel_radius": 5, "threshold": 0.4,
-                       "min_distance": 3, "subpixel": True}
+                       "min_distance": 3, "subpixel": True, "center_beam": False}
 BEAM = (18, 14)          # column, row of the un-centred disk
 CENTRE = (16.0, 16.0)    # where centring puts it on a 32x32 frame
 

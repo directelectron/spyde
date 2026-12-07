@@ -32,7 +32,7 @@ def _require_atomap():
         import atomap.api  # noqa: F401
     except ImportError as e:
         raise MissingExtra(
-            'atom finding needs atomap — install with: pip install "spyde[atoms]"'
+            'atom finding needs atomap — install with: pip install atomap'
         ) from e
 
 

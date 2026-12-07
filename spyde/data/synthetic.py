@@ -19,7 +19,7 @@ Design rules, inherited from the ``si_grains`` / ``movie`` test data:
 * **Ground truth in metadata** under ``Spyde.synthetic``.
 
 Nothing here imports torch, exspy or kikuchipy — generators are plain numpy so
-they work in every environment, including CI without the optional extras.
+they work in every environment, including one missing those packages.
 """
 from __future__ import annotations
 
@@ -96,12 +96,12 @@ def ground_truth(sig) -> dict:
 
 def _try_signal_type(sig, signal_type: str) -> None:
     """``set_signal_type`` needs the matching HyperSpy extension (exspy for
-    EELS/EDS, kikuchipy for EBSD). Those are OPTIONAL extras, so a plain
-    install must still get usable data — it just stays a generic Signal1D/2D.
+    EELS/EDS, kikuchipy for EBSD). An environment missing one
+    must still get usable data — it just stays a generic Signal1D/2D.
 
     HyperSpy logs a multi-line WARNING pointing at the extensions list when the
     type is unknown. That is expected here and alarming to a user who simply
-    has not installed an extra, so it is demoted to a debug line.
+    is missing a package, so it is demoted to a debug line.
     """
     import logging as _logging
     hs_io = _logging.getLogger("hyperspy.io")
@@ -110,7 +110,7 @@ def _try_signal_type(sig, signal_type: str) -> None:
     try:
         sig.set_signal_type(signal_type)
         if type(sig).__name__ in ("Signal1D", "Signal2D"):
-            log.debug("signal_type %r unavailable (optional extra not "
+            log.debug("signal_type %r unavailable (its package is not "
                       "installed); left as %s", signal_type, type(sig).__name__)
     except Exception as e:
         log.debug("set_signal_type(%s) failed: %s", signal_type, e)
@@ -384,22 +384,17 @@ def atom_lattice(grid=(8, 10), spacing: float = 16.0, *, sigma: float = 2.6,
 # `de_ebsd.pipeline.ebsd.bands` — the ONE place that geometry is written down. The
 # generator, the dictionary simulator and the live band overlay all import it
 # from there, so the overlay's lines cannot drift away from the bands they are
-# drawn on. Re-exported here under the names this module has always used.
-from de_ebsd.pipeline.ebsd.bands import (                                      # noqa: E402
-    cubic_reflectors as _cubic_reflectors,
-    detector_directions,
-    euler_to_matrix as _euler_to_matrix,
-    normals_to_sample as _normals_to_sample,
-    sample_directions as _sample_directions,
-    simulate_patterns,
-)
+# drawn on. They are imported where they are used: importing de-ebsd loads
+# torch, which every other dataset here can do without.
 
 
 def _cubic_plane_normals() -> tuple[np.ndarray, np.ndarray]:
     """{111}, {200} and {220} plane normals for a cubic crystal, with rough
     structure-factor weights. One normal per Friedel pair (a band and its
     inverse are the same band)."""
-    refl = _cubic_reflectors()
+    from de_ebsd.pipeline.ebsd.bands import cubic_reflectors
+
+    refl = cubic_reflectors()
     return refl.normals, refl.weights
 
 
@@ -424,6 +419,9 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
     ``metadata.Spyde.synthetic["euler"]`` as ``(ny, nx, 3)`` radians.
     """
     import hyperspy.api as hs
+    from de_ebsd.pipeline.ebsd.bands import (
+        cubic_reflectors, euler_to_matrix, normals_to_sample, sample_directions,
+    )
 
     ny, nx = int(nav[0]), int(nav[1])
     dy, dx = int(detector[0]), int(detector[1])
@@ -439,15 +437,15 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
     phi1[grain2], Phi[grain2], phi2[grain2] = (np.deg2rad(70.0),
                                                np.deg2rad(55.0),
                                                np.deg2rad(40.0))
-    rot = _euler_to_matrix(phi1, Phi, phi2)       # (ny, nx, 3, 3)
+    rot = euler_to_matrix(phi1, Phi, phi2)       # (ny, nx, 3, 3)
 
     # --- detector directions (gnomonic), in the sample frame ---------------
     # The standard EBSD geometry (70° sample tilt), the one the wizard assumes
     # when a scan records none.
     gy, gx = np.mgrid[0:dy, 0:dx].astype(float)
-    r = _sample_directions(detector, pc)                # (dy, dx, 3)
+    r = sample_directions(detector, pc)                # (dy, dx, 3)
 
-    refl = _cubic_reflectors()
+    refl = cubic_reflectors()
     normals, weights, widths = refl.normals, refl.weights, refl.widths
 
     data = np.empty((ny, nx, dy, dx), dtype=np.float32)
@@ -456,7 +454,7 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
         for ix in range(nx):
             # Rotate the plane normals into the sample frame for this pixel
             # (bands.normals_to_sample owns the direction and why it matters).
-            n_rot = _normals_to_sample(normals, rot[iy, ix])   # (B, 3)
+            n_rot = normals_to_sample(normals, rot[iy, ix])   # (B, 3)
             d = flat_r @ n_rot.T                            # (dy*dx, B)
             band = np.exp(-0.5 * (d / widths) ** 2) * weights
             data[iy, ix] = band.sum(1).reshape(dy, dx).astype(np.float32)

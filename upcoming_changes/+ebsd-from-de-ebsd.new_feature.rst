@@ -1,1 +1,1 @@
-EBSD indexing, refinement and "Solve from data" now run on de-ebsd, the code Autopilot uses, so the pattern-center search covers a wider range, treats a single crystal's background separately and recognizes frames that are not Kikuchi patterns, and the band overlay draws the requested number of bands even when some fall off the detector.
+EBSD indexing, refinement and "Solve from data" now run on de-ebsd, the code Autopilot uses, and the band overlay draws the requested number of bands even when some fall off the detector.

@@ -219,6 +219,23 @@ class TestBandOverlay:
         assert 0.0 <= hits[-1]["score"] <= 1.0
         assert set(hits[-1]) >= {"phi1", "Phi", "phi2", "score"}
 
+    def test_zone_axes_come_from_the_bands_that_are_drawn(self):
+        """band_lines draws the brightest of the bands that cross the
+        detector; zone axes found from the brightest before that cut would
+        mark crossings of bands that are not drawn. A pattern center above the
+        detector leaves many bright bands off it."""
+        from de_ebsd.pipeline.ebsd.bands import band_lines, cubic_reflectors
+        from spyde.actions.ebsd_overlay import drawn_reflectors
+
+        reflectors = cubic_reflectors()
+        euler, detector, pc = (0.3, 0.5, 0.2), (60, 80), (0.5, -0.4, 0.5)
+        drawn, _weights = band_lines(euler, reflectors, detector, pc, max_bands=8)
+        assert len(band_lines(euler, reflectors.brightest(8), detector, pc)[0]) < len(drawn)
+        chosen = drawn_reflectors(euler, reflectors, detector, pc, 8, {})
+        again, _weights = band_lines(euler, chosen, detector, pc)
+        assert len(again) == len(drawn)
+        assert {tuple(np.round(segment.ravel(), 3)) for segment in again} ==             {tuple(np.round(segment.ravel(), 3)) for segment in drawn}
+
     def test_a_different_position_gives_different_bands(self, ebsd_session):
         """The two grains have genuinely different orientations, so an overlay
         that ignored the navigator would be caught here."""

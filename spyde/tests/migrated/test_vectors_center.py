@@ -90,6 +90,20 @@ class TestCentringTheVectors:
 
 class TestTheCaretOnAVectorsWindow:
     def test_run_makes_a_centred_vectors_tree(self):
+        self._run_centres_the_beam(beam_intensity=100.0)
+
+    def test_a_beam_that_barely_stands_out_is_still_centred(self, monkeypatch):
+        """Precession data: the beam is only ~1.25x the next disk, so it
+        stands out nowhere. The tool still centers it on the brightest vector
+        in the box, as it did before the standout rule, and says so."""
+        from spyde.actions import center_zero_beam
+        statuses = []
+        monkeypatch.setattr(center_zero_beam, "emit_status", statuses.append)
+        self._run_centres_the_beam(beam_intensity=25.0)
+        assert any("stands out almost nowhere" in status for status in statuses)
+
+    @staticmethod
+    def _run_centres_the_beam(beam_intensity):
         from spyde.tests.migrated.conftest import _settle, close_session, make_session
         from spyde.tests.migrated._async import wait_until
         from spyde.actions.center_zero_beam import czb_run
@@ -97,6 +111,8 @@ class TestTheCaretOnAVectorsWindow:
         session = make_session()
         try:
             vecs, truth = _vectors()
+            vecs.flat_buffer[vecs.flat_buffer[:, COL_INTENSITY] == 100.0,
+                             COL_INTENSITY] = beam_intensity
             # Axis records so the vectors tree can calibrate its window: 64 px
             # at 0.5 per px, centred — the units the vectors were made in.
             import types
@@ -225,6 +241,22 @@ class TestFindVectorsCentersOnTheBeam:
         result, note = _auto_center(None, vecs, dict(DEFAULTS))
         assert result is not vecs and note.startswith("Zero beam centered")
 
+    def test_a_scan_of_two_positions_is_centred(self):
+        """A scan smaller than three positions centers when the beam stands
+        out at every one of them."""
+        import types
+        from spyde.actions.find_vectors_action import DEFAULTS, _auto_center
+        from spyde.actions.vectors_center import stands_out_at_enough
+        vecs, _truth = _vectors(ny=1, nx=2)
+        vecs.flat_buffer[:, COL_KX] += 16.0
+        vecs.flat_buffer[:, COL_KY] += 16.0
+        vecs.sig_axes = [types.SimpleNamespace(scale=0.5, offset=0.0, units="1/nm",
+                                               name=n, size=64) for n in ("kx", "ky")]
+        result, note = _auto_center(None, vecs, dict(DEFAULTS))
+        assert result is not vecs and note.startswith("Zero beam centered")
+        assert not stands_out_at_enough(1, (1, 2))
+        assert not stands_out_at_enough(2, (100, 100))
+
     @staticmethod
     def _rebuild(vecs, rows):
         """*vecs* with its rows replaced, offsets recomputed per position."""
@@ -253,3 +285,56 @@ class TestFindVectorsCentersOnTheBeam:
         assert DEFAULTS["center_beam"] is True
         assert "useState(saved?.centerBeam ?? true)" in source
         assert "center_beam: v.centerBeam" in source
+
+
+class TestOnlyWhereTheBeamStandsOut:
+    """In a thick crystal the beam can be no brighter than the Bragg disks, and
+    the brightest vector in the box is then a disk; those positions must not
+    place the plane."""
+
+    @staticmethod
+    def _with_brighter_pairs(vecs, truth, rows_with_pairs):
+        """*vecs* with a Friedel pair brighter than the beam inside the box at
+        every position of *rows_with_pairs*."""
+        flat = np.asarray(vecs.flat_buffer)
+        extra = []
+        for iy in rows_with_pairs:
+            for ix in range(vecs.nav_shape[1]):
+                bx, by = truth[iy, ix]
+                extra += [[ix, iy, bx + 2.5, by, -1.0, 150.0],
+                          [ix, iy, bx - 2.5, by, -1.0, 150.0]]
+        extra = np.asarray(extra, np.float32)
+        padding = np.full((len(extra), flat.shape[1] - extra.shape[1]), np.nan, np.float32)
+        rows = np.concatenate([flat, np.hstack([extra, padding])])
+        order = np.lexsort((rows[:, 0], rows[:, 1]))
+        rows = rows[order]
+        ny, nx = vecs.nav_shape
+        counts = np.bincount((rows[:, 1] * nx + rows[:, 0]).astype(int), minlength=ny * nx)
+        off = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+        return SpyDEDiffractionVectors(
+            flat_buffer=rows, nav_offsets=[np.arange(ny + 1) * nx, off],
+            nav_shape=(ny, nx), full_nav_shape=(ny, nx), sig_shape=(64, 64),
+            sig_axes=None, kernel_radius_px=2.0, kernel_radius_data=1.0, offsets=off)
+
+    def test_positions_where_a_disk_outshines_the_beam_do_not_pull_the_plane(self):
+        from spyde.actions.vectors_center import beam_standout, centring_shifts
+        clean, truth = _vectors(ny=6, nx=6)
+        vecs = self._with_brighter_pairs(clean, truth, rows_with_pairs=(1, 2))
+        standout = beam_standout(vecs, (0.0, 0.0), 4.0)
+        assert (standout[[1, 2]] < 1.2).all(), "a disk with its Friedel partner is ~1"
+        assert (standout[[0, 3, 4, 5]] >= 4.0).all()
+        unguarded, _ = centring_shifts(vecs, (0.0, 0.0), 4.0)
+        assert not np.allclose(unguarded, -truth, atol=0.1), "the disks pull the plane"
+        guarded, beam = centring_shifts(vecs, (0.0, 0.0), 4.0, min_standout=1.5)
+        assert np.isnan(beam[[1, 2]]).all()
+        assert np.allclose(guarded, -truth, atol=1e-4)
+
+    def test_a_beam_with_no_other_disk_stands_out(self):
+        from spyde.actions.vectors_center import beam_standout
+        flat = np.asarray([[0, 0, 1.5, -1.0, -1.0, 100.0]], np.float32)
+        off = np.asarray([0, 1], np.int64)
+        vecs = SpyDEDiffractionVectors(
+            flat_buffer=flat, nav_offsets=[np.arange(2), off], nav_shape=(1, 1),
+            full_nav_shape=(1, 1), sig_shape=(64, 64), sig_axes=None,
+            kernel_radius_px=2.0, kernel_radius_data=1.0, offsets=off)
+        assert np.isinf(beam_standout(vecs, (0.0, 0.0), 4.0)).all()
