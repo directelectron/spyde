@@ -474,6 +474,9 @@ class BaseSelector:
                 # resting frame should paint at full resolution. Consumed by
                 # _submit_async_nav_read; harmless for the synchronous path.
                 child._pending_settle = settle
+                # The node this read is for: a frame read before the window
+                # changed node is dropped by the painter, not painted.
+                generation = getattr(child, "_node_generation", 0)
                 new_data = fn(self, child, indices)
                 if new_data is not None:
                     # A CHEAP synchronous frame is painting now — supersede any
@@ -494,7 +497,7 @@ class BaseSelector:
                     # (instead of the slider "catching" at slow frames). A frame
                     # superseded before it paints is dropped. See Plot.enqueue_paint /
                     # _NavPainter.
-                    child.enqueue_paint(new_data)
+                    child.enqueue_paint(new_data, generation)
                 # Overlay children of the displayed node follow this position too,
                 # including when the base read went async or declined: an overlay
                 # must not sit at the position of a frame that is no longer shown.
