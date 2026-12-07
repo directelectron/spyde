@@ -1,0 +1,1 @@
+Orientation mapping matches on the GPU again, through pyxem's CUDA kernels, when CuPy and a CUDA toolkit are installed: a 64 × 64 region of the SPED Ag scan against 1081 templates went from 392 to 1660 patterns/s (4.2×) on a TITAN X Pascal, and a 128 × 128 scan of 256 × 256 patterns from 261 to 1009 patterns/s (3.9×); without them it matches on the CPU exactly as before.
