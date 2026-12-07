@@ -58,6 +58,10 @@ class SourceView:
     def frame(self, source_frame):
         """The view's detector frame from a source frame (or a sum of them)."""
         frame = np.asarray(source_frame)[self.signal_slices]
+        if frame.size < np.asarray(source_frame).size:
+            # A slice would keep the whole source frame alive in the frame
+            # cache, which counts only the slice's bytes.
+            frame = frame.copy()
         if any(factor > 1 for factor in self.signal_factor):
             shape = []
             for size, factor in zip(frame.shape, self.signal_factor):
@@ -129,6 +133,12 @@ class SourceViewReader:
         self.source_reader = source_reader
         self._navigation_dimension = signal.axes_manager.navigation_dimension
         self._binned = any(factor > 1 for factor in view.navigation_factor)
+
+    @property
+    def inner_readers(self) -> tuple:
+        """The source's reader: kept open while this one is, and its blocks
+        dropped with it (see ``nav_read.retain_readers``, ``_drop_blocks``)."""
+        return (self.source_reader,)
 
     @property
     def frame_bytes(self) -> int:

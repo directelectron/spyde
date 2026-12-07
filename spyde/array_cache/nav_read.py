@@ -398,9 +398,18 @@ def retain_readers(plot, signals) -> None:
     if not readers:
         return
     keep = {id(signal) for signal in signals}
+    # A kept reader may read through another dataset's reader (a crop through
+    # its source's), which is not in the chain but must stay open with it.
+    read_through = set()
+    pending = [readers[key] for key in keep if key in readers]
+    while pending:
+        for inner in getattr(pending.pop(), "inner_readers", ()):
+            if id(inner) not in read_through:
+                read_through.add(id(inner))
+                pending.append(inner)
     block_cache = getattr(plot, "_block_cache", None)
     for key in list(readers):
-        if key in keep:
+        if key in keep or id(readers[key]) in read_through:
             continue
         reader = readers.pop(key)
         if block_cache is not None:

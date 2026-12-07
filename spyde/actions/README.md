@@ -15,7 +15,7 @@ wizard parameter schemas via `registry.wizard_parameters(key)` — see
 | Shape | Contract | Base / pattern | Examples |
 |---|---|---|---|
 | **View action** | one-shot UI command, no tree change | plain `fn(ctx, …)` | zoom, reset, `tile_views` |
-| **TransformAction** | signal + params → a **new node in the SAME tree** | `action.TransformAction` | Rebin (`Rebin2DAction`), CZB apply |
+| **TransformAction** | signal + params → a **new node in the SAME tree** | `action.TransformAction` | Rebin the detector (`Rebin2DAction`; rebinning the scan opens a new tree, as Crop does), CZB apply |
 | **RegionAction** | interactive ROI → a **linked live output plot** | `action.RegionAction` | Virtual Imaging, FFT, Line Profile, Vector VI |
 | **Wizard** | staged caret: open → tune → run → commit → close | `wizard.WizardController` + staged handlers | Find Vectors, Orientation, Vector-OM, EBSD, Strain, CZB, DPC |
 | **Commit** | promote a live/finished result to a **NEW SignalTree** | `commit.commit_result_tree` | strain Commit, VOM result windows |
