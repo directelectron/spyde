@@ -199,6 +199,8 @@ class WindowManagerMixin:
                 log.debug("window controller close failed: %s", e)
         # Figures kept alive for this window (bare-figure emits) die with it.
         from de_shell.actions.figure_registry import forget_window as _figs_forget
+        from spyde.actions.figure_window import close_window_figures
+        close_window_figures(window_id)
         _figs_forget(window_id)
         # A stacked or tiled navigator's cursors keep index hooks on the tree's
         # navigation selectors — detach them so a closed window stops following.

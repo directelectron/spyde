@@ -1949,11 +1949,13 @@ class Plot:
             except Exception as e:
                 logger.debug("releasing plot shared memory on close failed: %s", e)
             self._shared_memory = None
-        if self.fig_id is not None:
+        # Closing the figure unregisters it from the renderer bridge, which
+        # otherwise holds it, and its trait observers, for the process lifetime.
+        if self._fig is not None:
             try:
-                del _electron._figures[self.fig_id]
+                self._fig.close()
             except Exception as e:
-                logger.debug("dropping figure registry entry on close failed: %s", e)
+                logger.debug("closing the figure on plot close failed: %s", e)
 
     def hide(self) -> None:
         from de_shell.ipc import emit
