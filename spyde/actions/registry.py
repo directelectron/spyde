@@ -46,6 +46,10 @@ _SPYDE_STAGED_HANDLERS: dict[str, str] = {
     "ebsd_build_dictionary": "spyde.actions.ebsd_action.ebsd_build_dictionary",
     "ebsd_refine":         "spyde.actions.ebsd_action.ebsd_refine",
     "ebsd_run":            "spyde.actions.ebsd_action.ebsd_run",
+    # The EBSD Indexing caret's PC tab (spyde/actions/ebsd_pattern_center.py).
+    "ebsd_find_pattern_center": "spyde.actions.ebsd_pattern_center.ebsd_find_pattern_center",
+    "ebsd_revert_pattern_center": "spyde.actions.ebsd_pattern_center.ebsd_revert_pattern_center",
+    "ebsd_pc_points":      "spyde.actions.ebsd_pattern_center.ebsd_pc_points",
     # EBSD strain against a reference area (spyde/actions/ebsd_strain_action.py).
     "ebsd_strain_open":    "spyde.actions.ebsd_strain_action.ebsd_strain_open",
     "ebsd_strain_tune":    "spyde.actions.ebsd_strain_action.ebsd_strain_tune",

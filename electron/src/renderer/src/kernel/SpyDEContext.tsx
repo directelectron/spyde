@@ -257,13 +257,17 @@ export interface UnitsToggle {
   reasons: Record<string, string>
 }
 
-/** An EBSD scan's pattern center, in Bruker's shares of the screen, and
- *  whether its cross is drawn (spyde/actions/pattern_center.py). */
+/** Where a pattern center came from (pattern_center.SOURCES). */
+export type PatternCenterSource = 'file' | 'edited' | 'found' | 'default'
+
+/** An EBSD scan's pattern center, in Bruker's shares of the screen, whether
+ *  its cross is drawn, and where it came from (spyde/actions/pattern_center.py). */
 export interface PatternCenter {
   x: number
   y: number
   z: number
   shown: boolean
+  source: PatternCenterSource
 }
 
 // Extends the shell's chrome slice (status / logs / env setup / backend
@@ -1635,6 +1639,12 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
         // best-match readout under the crosshair.
         case 'ebsd_dictionary_ready':
         case 'ebsd_match':
+        // EBSD Indexing caret, PC tab: the picked patterns, the find's
+        // progress and its answer, and an undone find.
+        case 'ebsd_pc_points':
+        case 'ebsd_pc_progress':
+        case 'ebsd_pc_found':
+        case 'ebsd_pc_reverted':
         // EBSD Strain: the scan's fit finished.
         case 'ebsd_strain_done':
         case 'ebsd_strain_stopped':

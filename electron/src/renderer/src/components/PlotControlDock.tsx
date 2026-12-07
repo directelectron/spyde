@@ -15,6 +15,8 @@ import { useKeyedDebounce } from './wizardHooks'
 import { CompositionPanel } from './CompositionPanel'
 import { MetadataPanel } from './MetadataPanel'
 import { Dropdown } from './Dropdown'
+import { EditableCell } from './EditableCell'
+import { PatternCenterFields, SourceDot } from './PatternCenter'
 
 // Dropdown options are {value,label}; the colormap list is shared app-wide.
 const CMAP_OPTS = COLORMAPS.map((c) => ({ value: c, label: c }))
@@ -81,56 +83,6 @@ function TreeNodes({ nodes, depth, activeId, windowId, onPick }:
   )
 }
 
-// Click-to-edit cell (Qt-like): shows the value as text; click turns it into an
-// input that commits on blur/Enter and reverts on Escape. Avoids the "wall of
-// always-on input boxes" look. ``display`` is the (possibly rounded, possibly
-// LaTeX-rendered) content shown when not editing; editing always exposes the
-// raw, full-precision ``value``. A non-editable cell falls back to showing
-// ``value`` itself (real read-only content, e.g. a derived metadata field)
-// UNLESS the caller has no value at all (the axes table's null scale/offset),
-// signalled by passing "" — that still renders as "—" via the placeholder
-// branch below.
-//
-// Not `NumInput`, which sends every keystroke: typing a scale of 0.05 would
-// send 0 first, and the backend rescales the offset with the scale, so the
-// offset would be lost.
-function EditableCell({ value, display, editable, onCommit, testid }:
-  { value: string; display?: React.ReactNode; editable: boolean
-    onCommit: (v: string) => void; testid: string }) {
-  const [editing, setEditing] = React.useState(false)
-  const [draft, setDraft] = React.useState(value)
-  React.useEffect(() => { if (!editing) setDraft(value) }, [value, editing])
-  const shown = display ?? value
-
-  if (!editable) {
-    return (
-      <span style={styles.axCellRO} data-testid={testid}>
-        {shown === '' ? '—' : shown}
-      </span>
-    )
-  }
-  if (!editing) {
-    return (
-      <span data-testid={testid} style={styles.axText} title="click to edit"
-        onClick={() => { setDraft(value); setEditing(true) }}>
-        {shown === '' ? <span style={styles.axPlaceholder}>—</span> : shown}
-      </span>
-    )
-  }
-  return (
-    <input
-      data-testid={`${testid}-input`} autoFocus style={styles.axInput}
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={() => { setEditing(false); if (draft !== value) onCommit(draft) }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-        else if (e.key === 'Escape') { setDraft(value); setEditing(false) }
-      }}
-    />
-  )
-}
-
 /** What the detector is calibrated in — px, mrad, nm⁻¹ or Å⁻¹ — as a control
  *  that CONVERTS.
  *
@@ -179,25 +131,20 @@ function DetectorUnits({ toggle, onPick }:
 }
 
 // An EBSD scan's pattern center as one more row of the axes table: X, Y, Z in
-// Bruker's shares of the screen, editable like an offset, and a toggle that
-// draws it on the pattern as a cross in the same purple.
+// Bruker's shares of the screen, editable like an offset, a dot saying where it
+// came from, and a toggle that draws it on the pattern as a cross in the same
+// purple.
 function PatternCenterRow({ center, onEdit, onToggle }:
   { center: PatternCenter; onEdit: (field: string, value: string) => void
     onToggle: (on: boolean) => void }) {
-  const fields = [['x', 'pc_x', center.x], ['y', 'pc_y', center.y], ['z', 'pc_z', center.z]] as const
   return (
     <tr data-testid="pc-row">
-      <td style={styles.axRole} title="pattern center (shares of the screen)">PC</td>
-      {fields.map(([label, field, value]) => (
-        <td key={field} style={styles.axTd}>
-          <span style={styles.pcCell}>
-            <span style={styles.pcLabel}>{label.toUpperCase()}</span>
-            <EditableCell testid={`pc-${label}`} value={String(value)}
-              display={Number.isFinite(value) ? value.toFixed(3) : '—'} editable
-              onCommit={(v) => onEdit(field, v)} />
-          </span>
-        </td>
-      ))}
+      <td style={styles.axRole} title="pattern center (shares of the screen)">
+        <span style={styles.pcCell}>PC<SourceDot source={center.source} testid="pc-source" /></span>
+      </td>
+      <td style={styles.axTd} colSpan={3}>
+        <PatternCenterFields center={center} onEdit={onEdit} testidPrefix="pc" />
+      </td>
       <td style={styles.axTd}>
         <button data-testid="pc-show" data-on={center.shown ? 'true' : 'false'}
           aria-pressed={center.shown} title="Show the pattern center on the pattern"
@@ -1081,23 +1028,6 @@ const styles: Record<string, React.CSSProperties> = {
   axTd: { padding: '1px 1px' },
   axTdRO: { padding: '1px 3px', color: '#a6adc8', textAlign: 'center' },
   axRole: { padding: '1px 3px', color: '#6c7086', fontSize: 9 },
-  axInput: {
-    width: '100%', minWidth: 0, boxSizing: 'border-box',
-    background: '#1e1e2e', color: '#cdd6f4',
-    border: '1px solid #313244', borderRadius: 3, padding: '2px 3px',
-    fontSize: 10,
-  },
-  // Read-only twin of `axText`. It carried no fontSize, so every non-editable
-  // cell (Dtype, Shape, the axes units) inherited the 16px document default and
-  // rendered LARGER than its own key — the single biggest space waster in the
-  // dock, and enough to wrap "nav 6 × 6 · sig 128 × 128" onto a second line.
-  axCellRO: { color: '#6c7086', fontSize: 10 },
-  axText: {
-    display: 'block', minWidth: 0, padding: '2px 4px', borderRadius: 3,
-    color: '#cdd6f4', fontSize: 10, cursor: 'text',
-    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-  },
-  axPlaceholder: { color: '#45475a' },
   // "+" origin-pick toggle in the offset header — matches the orange on-plot
   // crosshair when active so the two read as the same tool.
   offPick: {
@@ -1111,7 +1041,6 @@ const styles: Record<string, React.CSSProperties> = {
     padding: 0, cursor: 'pointer', fontWeight: 700,
   },
   pcCell: { display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 },
-  pcLabel: { color: '#6c7086', fontSize: 9 },
   pcShow: {
     border: '1px solid #45475a', background: '#1e1e2e', color: '#a6adc8',
     borderRadius: 3, height: 14, lineHeight: '12px', fontSize: 9,

@@ -1134,6 +1134,11 @@ export interface WizardEventMessage extends MsgBase {
     // EBSD Indexing: the dictionary-ready ack and the live best-match readout.
     | 'ebsd_dictionary_ready'
     | 'ebsd_match'
+    // EBSD Indexing, PC tab: picked patterns, a find's progress and answer.
+    | 'ebsd_pc_points'
+    | 'ebsd_pc_progress'
+    | 'ebsd_pc_found'
+    | 'ebsd_pc_reverted'
     // EBSD Strain: the scan's fit finished, and how many points it fitted.
     | 'ebsd_strain_done'
     // EBSD Strain: the fit stopped (a window closed, a second Run) or failed.

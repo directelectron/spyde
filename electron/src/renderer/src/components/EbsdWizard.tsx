@@ -5,9 +5,10 @@
  * same job on a different signal — pick a crystal, build a library, check the
  * match under the crosshair, run the field:
  *
- *   1 Load     — the sample phase to index against (or a space group) + voltage
- *                + the detector's projection centre. The PC defaults to
- *                whatever the data records.
+ *   1 Load     — the sample phase to index against (or a space group) + voltage.
+ *   PC         — the scan's one pattern center (Plot Control's row shows the
+ *                same value), and Find, which fits it to the scan's patterns
+ *                (`ebsd_find_pattern_center`, EbsdPatternCenterTab.tsx).
  *   2 Library  — angle step + background correction → "Build Dictionary"
  *                (`ebsd_build_dictionary`; also switches the band overlay on).
  *   3 Refine   — how many bands to draw, zone axes, and PC nudges →
@@ -23,8 +24,17 @@ import { WizardShell, TabRow, Field, NumInput, Slider, Check, Select, S } from '
 import { useDebouncedAction, useWizardEvent } from './wizardHooks'
 import { SamplePhasesField, useSamplePhases, structuresOf } from './SamplePhases'
 import { structureName } from './PeriodicTable'
+import { usePatternCenter } from './PatternCenter'
+import {
+  EbsdPatternCenterTab, PC_TAB_START, usePatternCenterFind,
+} from './EbsdPatternCenterTab'
+import type { PcTabState } from './EbsdPatternCenterTab'
 
-const TABS = ['Load', 'Library', 'Refine', 'Run'] as const
+/** A dictionary simulated at a center further than this (in shares of the
+ *  screen) from the scan's no longer matches it. */
+const PC_TOLERANCE = 5e-4
+
+const TABS = ['Load', 'PC', 'Library', 'Refine', 'Run'] as const
 type Tab = typeof TABS[number]
 
 type BgMethod = 'dynamic' | 'static' | 'both' | 'none'
@@ -53,6 +63,9 @@ interface EbsdSaved {
   keep: number; refine: boolean; refineSteps: number
   /** The structure the dictionary was built from, or null before any build. */
   builtFor: string | null
+  /** The pattern center the dictionary was simulated at. */
+  builtPc: number[] | null
+  pcTab: PcTabState
 }
 const _ebsdStore = new Map<number, EbsdSaved>()
 
@@ -67,9 +80,18 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
   const cif = structures.includes(chosenCif) ? chosenCif : (structures[0] ?? '')
   const [spaceGroup, setSpaceGroup] = React.useState(saved?.spaceGroup ?? 225)
   const [voltage, setVoltage] = React.useState(saved?.voltage ?? 20)
-  const [pcx, setPcx] = React.useState(saved?.pcx ?? 0.5)
-  const [pcy, setPcy] = React.useState(saved?.pcy ?? 0.5)
-  const [pcz, setPcz] = React.useState(saved?.pcz ?? 0.55)
+  // The scan's one pattern center, which Plot Control and the strain caret
+  // show too. The Refine sliders keep their own copy while they are dragged.
+  const center = usePatternCenter(windowId)
+  const [pcx, setPcx] = React.useState(saved?.pcx ?? center?.x ?? 0.5)
+  const [pcy, setPcy] = React.useState(saved?.pcy ?? center?.y ?? 0.5)
+  const [pcz, setPcz] = React.useState(saved?.pcz ?? center?.z ?? 0.55)
+  React.useEffect(() => {
+    if (!center) return
+    setPcx(center.x); setPcy(center.y); setPcz(center.z)
+  }, [center?.x, center?.y, center?.z])  // eslint-disable-line react-hooks/exhaustive-deps
+  const [pcTab, setPcTab] = React.useState<PcTabState>(saved?.pcTab ?? PC_TAB_START)
+  const { progress, setProgress } = usePatternCenterFind(windowId, pcTab, setPcTab)
   const [step, setStep] = React.useState(saved?.step ?? 4.0)
   const [minD, setMinD] = React.useState(saved?.minD ?? 0.7)
   const [background, setBackground] = React.useState<BgMethod>(
@@ -84,8 +106,13 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
   // change under it from the dock or another wizard.
   const structureKey = cif || `space group ${spaceGroup}`
   const [builtFor, setBuiltFor] = React.useState<string | null>(saved?.builtFor ?? null)
+  const [builtPc, setBuiltPc] = React.useState<number[] | null>(saved?.builtPc ?? null)
   const dictionaryReady = builtFor === structureKey
   const dictionaryStale = builtFor !== null && !dictionaryReady
+  // Not a lock: nudging the center on the Refine tab is how the bands are
+  // lined up. But the dictionary was simulated at the old one.
+  const centerMoved = dictionaryReady && builtPc !== null && center !== null
+    && [center.x, center.y, center.z].some((v, i) => Math.abs(v - builtPc[i]) > PC_TOLERANCE)
   const [match, setMatch] = React.useState<null | { phi1: number; Phi: number; phi2: number; score: number }>(null)
   const [status, setStatus] = React.useState(
     saved?.builtFor ? 'Dictionary ready — move the crosshair to check the bands.'
@@ -94,10 +121,10 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
   React.useEffect(() => {
     _ebsdStore.set(windowId, {
       tab, cif, spaceGroup, voltage, pcx, pcy, pcz, step, minD, background,
-      bgSigma, nBands, zoneAxes, keep, refine, refineSteps, builtFor,
+      bgSigma, nBands, zoneAxes, keep, refine, refineSteps, builtFor, builtPc, pcTab,
     })
   }, [windowId, tab, cif, spaceGroup, voltage, pcx, pcy, pcz, step, minD,
-      background, bgSigma, nBands, zoneAxes, keep, refine, refineSteps, builtFor])
+      background, bgSigma, nBands, zoneAxes, keep, refine, refineSteps, builtFor, builtPc, pcTab])
 
   React.useEffect(() => {
     if (dictionaryStale && (tab === 'Refine' || tab === 'Run')) setTab('Library')
@@ -108,7 +135,7 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
   useWizardEvent('spyde:ebsd_dictionary_ready', windowId, (d) => {
     const n = Number(d.n_orientations ?? 0)
     const pc = d.pc as number[] | undefined
-    if (pc && pc.length === 3) { setPcx(pc[0]); setPcy(pc[1]); setPcz(pc[2]) }
+    if (pc && pc.length === 3) { setPcx(pc[0]); setPcy(pc[1]); setPcz(pc[2]); setBuiltPc(pc) }
     setStatus(`Dictionary ready (${n.toLocaleString()} orientations) — move the crosshair.`)
   })
   useWizardEvent('spyde:ebsd_match', windowId, (d) => {
@@ -124,7 +151,9 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
     setStatus('Building dictionary…')
     sendAction('ebsd_build_dictionary', {
       cif_path: cif, space_group: spaceGroup, accelerating_voltage: voltage,
-      pc_x: pcx, pc_y: pcy, pc_z: pcz, step_deg: step, min_dspacing: minD,
+      // The scan's own center; with none heard yet the backend reads it.
+      ...(center ? { pc_x: center.x, pc_y: center.y, pc_z: center.z } : {}),
+      step_deg: step, min_dspacing: minD,
       background, background_sigma: bgSigma,
       n_bands: nBands, show_zone_axes: zoneAxes,
     }, windowId)
@@ -148,7 +177,8 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
   return (
     <WizardShell testid="ebsd-wizard" title="EBSD Indexing" posStyle={caretPos}
       onClose={onClose} closeTestid="ebsd-close" statusTestid="ebsd-status"
-      status={dictionaryStale ? 'The structure changed — build the dictionary again.' : status}>
+      status={dictionaryStale ? 'The structure changed — build the dictionary again.'
+        : centerMoved ? 'The pattern center changed — build the dictionary again.' : status}>
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `ebsd-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !dictionaryReady} />
 
@@ -173,11 +203,13 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
           <Field label="Voltage (kV)">
             <NumInput value={voltage} onChange={setVoltage} step="1" width={60} testid="ebsd-voltage" />
           </Field>
-          <div style={S.hint}>Projection centre (fraction of the detector):</div>
-          <Field label="PC x"><NumInput value={pcx} onChange={setPcx} step="0.005" width={70} testid="ebsd-pcx" /></Field>
-          <Field label="PC y"><NumInput value={pcy} onChange={setPcy} step="0.005" width={70} testid="ebsd-pcy" /></Field>
-          <Field label="Distance"><NumInput value={pcz} onChange={setPcz} step="0.005" width={70} testid="ebsd-pcz" /></Field>
         </div>
+      )}
+
+      {tab === 'PC' && (
+        <EbsdPatternCenterTab windowId={windowId} center={center} cif={cif} voltage={voltage}
+          saved={pcTab} progress={progress} sendAction={sendAction}
+          onStart={() => setProgress({ stage: 'starting', done: 0, total: 0 })} />
       )}
 
       {tab === 'Library' && (
@@ -199,7 +231,9 @@ export function EbsdWizard({ caretPos, windowId, sendAction, onClose }: Props) {
             A finer step indexes closer but costs simulation time and slows the
             live preview.
           </div>
-          <button data-testid="ebsd-build" style={S.primary} onClick={build}>Build Dictionary</button>
+          <button data-testid="ebsd-build" style={S.primary} onClick={build}>
+            {centerMoved ? 'Rebuild Dictionary' : 'Build Dictionary'}
+          </button>
         </div>
       )}
 

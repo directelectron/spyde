@@ -100,7 +100,7 @@ class TestDock:
         tree = session.signal_trees[-1]
         row = _capture(lambda: session._emit_axes(tree))[-1]["pattern_center"]
         assert row == {"x": pytest.approx(0.5), "y": pytest.approx(0.5),
-                       "z": pytest.approx(0.55), "shown": False}
+                       "z": pytest.approx(0.55), "shown": False, "source": "file"}
 
     def test_other_signals_get_none(self):
         import hyperspy.api as hs
@@ -143,16 +143,16 @@ class TestDock:
     @pytest.mark.parametrize("field, value", [("pc_y", "nan"), ("pc_x", "inf"),
                                               ("pc_z", "0"), ("pc_z", "-0.4")])
     def test_a_value_indexing_cannot_use_is_refused(self, session, field, value):
-        import de_shell.ipc as ipc_mod
+        import spyde.backend._session_axes as session_axes
         plot = _signal_plot(session)
         before = pattern_center.read(plot.signal_tree.root)
-        errors, original = [], ipc_mod.emit_error
-        ipc_mod.emit_error = errors.append
+        errors, original = [], session_axes.emit_error
+        session_axes.emit_error = errors.append
         try:
             rows = _capture(lambda: session._set_pattern_center(
                 plot, {"field": field, "value": value}))
         finally:
-            ipc_mod.emit_error = original
+            session_axes.emit_error = original
         assert errors
         for node in plot.signal_tree.walk():
             assert pattern_center.read(node.signal) == pytest.approx(before)

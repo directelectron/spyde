@@ -486,6 +486,70 @@ def ebsd_patterns(nav=(16, 16), detector=(60, 60), *, pc=(0.5, 0.5, 0.55),
     return s
 
 
+def ebsd_dynamical_patterns(master, nav=(6, 6), detector=(60, 60), *,
+                            pc=(0.47, 0.33, 0.62), recorded_pc=None,
+                            voltage_kv: float = 20.0, sample_tilt: float = 70.0,
+                            grains: int = 9, counts: float = 400.0, seed: int = 0):
+    """Synthetic EBSD patterns projected from a dynamical *master* pattern
+    (de-ebsd's), at a **known pattern center** *pc*, over a polycrystal of
+    *grains* randomly oriented grains.
+
+    *master* must be simulated at *voltage_kv* for a sample tilted by
+    *sample_tilt*; the detector is placed with the same tilt, and the scan
+    records both. Each pattern sits on a
+    smooth backscatter lobe and is Poisson counted at about *counts* electrons
+    a pixel, so a fit sees a real camera's noise. The scan records
+    *recorded_pc* (default *pc*), so a test can start a fit somewhere else and
+    check it comes back. Ground truth: ``pc`` and the per-position ``euler``.
+    """
+    import hyperspy.api as hs
+    import torch
+    from orix.quaternion import Rotation
+
+    import de_ebsd
+    from de_ebsd.pipeline.ebsd.microscope import FIELDS
+
+    defaults = {field.key: field.default for field in FIELDS["SEM"]}
+    ny, nx = int(nav[0]), int(nav[1])
+    rows, columns = int(detector[0]), int(detector[1])
+    rng = np.random.default_rng(seed)
+
+    # Voronoi grains, each its own random orientation.
+    seeds = rng.uniform(0, 1, (grains, 2)) * (ny, nx)
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    grain = np.argmin((yy[..., None] - seeds[:, 0]) ** 2 + (xx[..., None] - seeds[:, 1]) ** 2, -1)
+    quaternions = rng.normal(size=(grains, 4))
+    rotations = Rotation(quaternions / np.linalg.norm(quaternions, axis=1, keepdims=True))
+    euler = rotations.to_euler()[grain]                      # (ny, nx, 3)
+
+    geometry = de_ebsd.EBSDDetector(
+        shape=(rows, columns), pattern_center=tuple(float(v) for v in pc),
+        sample_tilt=float(sample_tilt), tilt=defaults["detector_tilt"])
+    projected = master.project(geometry, orientation=rotations)
+    projected = np.asarray(torch.as_tensor(projected).detach().cpu(), np.float32)
+    bands = (projected[grain] + 1) / 2                       # (ny, nx, rows, columns) in [0, 1]
+
+    gy, gx = np.mgrid[0:rows, 0:columns] / np.array([rows, columns])[:, None, None]
+    lobe = np.exp(-((gx - 0.5) ** 2 + (gy - 0.35) ** 2) / (2 * 0.45 ** 2))
+    expected = counts * lobe * (0.75 + 0.5 * bands)
+    data = rng.poisson(expected).astype(np.uint16)
+
+    s = hs.signals.Signal2D(data)
+    for i, a in enumerate(s.axes_manager.navigation_axes):
+        a.name, a.units, a.scale = ("x", "y")[i], "um", 0.5
+    for i, a in enumerate(s.axes_manager.signal_axes):
+        a.name = ("dx", "dy")[i]
+    s.metadata.General.title = "Synthetic dynamical EBSD"
+    _try_signal_type(s, "EBSD")
+    recorded = pc if recorded_pc is None else recorded_pc
+    for key, value in zip(("pc_x", "pc_y", "pc_z"), recorded):
+        s.metadata.set_item(f"Acquisition_instrument.SEM.Detector.EBSD.{key}", float(value))
+    s.metadata.set_item("Acquisition_instrument.SEM.Stage.tilt_alpha", float(sample_tilt))
+    s.metadata.set_item("Acquisition_instrument.SEM.beam_energy", float(voltage_kv))
+    _stamp(s, kind="ebsd_dynamical", pc=np.asarray(pc, float), euler=euler)
+    return s
+
+
 # ---------------------------------------------------------------------------
 # In-situ particle movie
 # ---------------------------------------------------------------------------
