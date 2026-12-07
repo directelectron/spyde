@@ -12,6 +12,64 @@ Earlier releases are described by their GitHub release notes and tags.
 
 .. towncrier release notes start
 
+0.7.0-rc.1 (2026-12-07)
+=======================
+
+API and Behaviour Changes
+-------------------------
+
+- EELS and EDS fitting (exspy), EBSD (kikuchipy) and atom finding (atomap) are now installed with SpyDE, so their tools appear without installing anything else. The ``eels``, ``ebsd``, ``atoms`` and ``all`` extras are gone.
+- Rebinning the scan now opens the result as its own dataset, as Crop does, with the source's navigator binned in the same blocks as its navigator and its frames summed from the source's, so nothing is recomputed and its crosshair reads its own positions; binning only the detector still adds a node to the same tree.
+- SpyDE now needs Python 3.11 or newer: its EBSD tools come from the de-ebsd package, which does.
+
+
+New Features
+------------
+
+- An EBSD scan's pattern center is a row of the Plot Control axes table: X, Y and Z, editable like an offset, with a toggle that draws it on the pattern. Indexing and EBSD strain read the same value, and cropping the detector keeps it on the same pixel.
+- EBSD Strain (beta) fits every pattern of a recorded EBSD scan against a reference area you drag onto a strain-free region, over the whole pattern and on a CUDA GPU, with the camera's fixed pixel pattern divided out and a purple cross marking the pattern center each pattern is fitted at, which can follow the beam across the scan as Autopilot's does. Run opens the result as a new EBSD Strain tree, its εxx map filling in as the fit goes and every component a chip once it is done.
+- EBSD indexing, refinement and "Solve from data" now run on de-ebsd, the code Autopilot uses, and the band overlay draws the requested number of bands even when some fall off the detector.
+- Every error SpyDE shows (the status bar, wizard footers, the update card and
+  dialog, a window that could not be drawn, the backend-stopped screen, problem
+  reports, COD searches, the multi-angle loader and the console) now has a
+  **Copy** button and a **Details** pop-over. Copy puts the message, the Python
+  traceback and the SpyDE, Python, NumPy, HyperSpy, pyxem, PyTorch (and CUDA),
+  anyplotlib, de-shell and OS versions on the clipboard, ready to paste into a
+  bug report.
+- Find Vectors can average each pattern with its 8 scan neighbors before detecting ("Average 3×3 scan positions"), which cut strain noise from 0.36 / 0.45 / 0.28 % to 0.14 / 0.17 / 0.10 % (εxx / εyy / εxy) on a BTO scan, at the cost of a strain map smoothed over 3 × 3 positions.
+- The diffraction spots in a phase's pop-out are now labelled with their Miller indices (four-index on hexagonal axes), the strongest twelve that do not crowd each other, behind a toggle beside the spots.
+- The sample's phases now show at a glance which still need a structure. In the
+  Orientation Mapping, Vector Orientation Mapping and EBSD wizards, and in the
+  dock's Composition section, each phase carries a green dot once it has a
+  structure and an amber ring and "＋ Structure" button until it does; that button
+  opens the phase popout on that phase, with its structure controls marked. The
+  wizards list the phases as rows that open the popout on that phase, with a
+  "＋ Phase" tile under them that always starts a new one (the old "Edit phases"
+  button opened Phase 1), and the phase pills in the popout carry the same marks.
+- Workspaces: tabs, in a bar under the title bar, that each hold their own datasets, windows and console, so separate analyses stay apart in one session. Ctrl+T opens a new one, Ctrl+Tab and Ctrl+Shift+Tab switch, double-click renames, and closing a workspace closes its data. The compute cluster, GPU, settings, recent files and the report are shared.
+
+
+Bug Fixes
+---------
+
+- A ``.cif`` in space group P1 that lists every atom of the cell (as VESTA writes a structure exported without symmetry) now builds an orientation library in both orientation wizards. Its symmetry is found from the atoms and the wizard says so ("Nb: symmetry found from atoms: Im-3m (229)"), so a bcc or fcc metal gets the same library as its symmetric file. Before, Generate Library failed with "zero-size array to reduction operation minimum which has no identity". A structure that really is triclinic builds in point group 1, its inverse pole figure drawn as the whole hemisphere.
+- A second orientation-mapping run in the same session now computes on the cluster again, instead of losing its scattered matching cache to the first run and falling back to the slow in-process path.
+- Adapting the neural spot detector now says "all marks learned" only when the preview agrees. It used to check the positions before the center steps, which can move a detection back onto a spot marked "not a disk", so a circle could still be drawn on a mark it called learned.
+- Binning the detector of a large frame no longer turns the pattern dark or black: the window now leaves tile mode when it switches to the binned node, so its pixels are encoded over the binned frames' own range rather than the original's.
+- Closing the IPF explorer window now frees its figures: each open and close used to keep four figures and both orientation spheres in memory for the rest of the session, and a pick on the orientation map went on sending highlights to the closed window. Every bare-figure window now closes its figures with it, and orbiting the 3-D IPF heatmap no longer lags (about 20 ms to 2 ms per mouse move).
+- Find Vectors and Center Zero Beam on a vectors window place the zero beam only from the scan positions where it clearly outshines every other disk, so the Bragg disks of a thick crystal no longer pull the centering plane (on a 128 × 128 BTO scan the beam was fitted to 0.1 px rms through 4001 such positions), and a pattern showing only the beam is now centered too.
+- The Composition dock no longer re-renders in a loop on a window with no composition, which spent about 70,000 React commits per idle second and filled the dev log with "Maximum update depth exceeded".
+- Vector orientation mapping now works on a fresh install: ase and spglib, which its matcher needs to build each phase's crystal, are installed with SpyDE instead of only with the test extra.
+
+
+Performance
+-----------
+
+- A cropped dataset now reads its frames through its source's reader, so it scrubs as fast as the source (about 5 ms a frame on a compressed .zspy where it took about 300 ms), and its navigator is always the source's cut to the crop, even when the detector is cropped, rather than being computed again.
+- A phase's pop-out now shows its three panes the moment it opens and fills in the master pattern from coarse to fine (the figure in about 1.2 s instead of 3.5 s), and turning the crystal no longer lags: the detector simulates off the main loop, at most one behind the pointer, so it stops on the release instead of catching up for 3–5 s.
+- Orientation mapping matches on the GPU again, through PyTorch, which SpyDE already ships, so no CUDA toolkit or extra package is needed: a 64 × 64 region of the SPED Ag scan against 1081 templates went from 365 to 2963 patterns/s (8.1×) on a TITAN X Pascal, and a 128 × 128 scan of 256 × 256 patterns from 252 to 1556 patterns/s (6.2×), with the same answers as the CPU path; without a CUDA GPU it matches on the CPU exactly as before.
+
+
 0.6.0 (2026-11-23)
 ==================
 
