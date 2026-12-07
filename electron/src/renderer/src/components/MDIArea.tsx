@@ -3,7 +3,7 @@ import { SubWindow, MIN_W, MIN_H } from './SubWindow'
 import type { Rect } from './SubWindow'
 import { WindowContent } from './WindowContent'
 import {
-  useSpyDE, type SpyDEWindow, type NavigatorOptions,
+  useSpyDE, workspaceOf, type SpyDEWindow, type NavigatorOptions,
 } from '../kernel/SpyDEContext'
 import { NAVIGATOR_DRAG_MIME, CONSOLE_VAR_DRAG_MIME, pathsFromDrop } from '../kernel/dnd'
 import { Pill, type PillSegment, type WindowPillPayload } from './Pill'
@@ -233,6 +233,15 @@ export function MDIArea() {
     sendAction('close_window', {}, windowId)
   }, [sendAction])
 
+  // A window closed by the backend (its workspace closed, its tree closed)
+  // leaves the minimized set too.
+  useEffect(() => {
+    setMinimized(prev => {
+      const alive = [...prev].filter(id => state.windows.has(Number(id)))
+      return alive.length === prev.size ? prev : new Set(alive)
+    })
+  }, [state.windows])
+
   const handleMinimize = useCallback((id: string) => {
     setMinimized(prev => new Set(prev).add(id))
     setFocusOrder(prev => prev.filter(x => x !== id))
@@ -262,7 +271,8 @@ export function MDIArea() {
   // on open, which never fights a window the user has touched.
   const tileWindows = useCallback(() => {
     const ids = Array.from(state.windows.values())
-      .filter(w => w.visible && !minimized.has(String(w.windowId)))
+      .filter(w => w.visible && !minimized.has(String(w.windowId))
+        && workspaceOf(state, w.windowId) === state.activeWorkspaceId)
       .map(w => String(w.windowId))
     if (ids.length === 0) return
     const areaW = areaRef.current?.clientWidth || areaSize.w
@@ -287,7 +297,7 @@ export function MDIArea() {
       placedRef.current.set(id, { x: rect.x, y: rect.y })
     })
     setForced(prev => ({ gen: prev.gen + 1, rects }))
-  }, [state.windows, areaSize, minimized])
+  }, [state, areaSize, minimized])
 
   useEffect(() => {
     tileWindowsRef.current = tileWindows
@@ -318,19 +328,23 @@ export function MDIArea() {
   // doesn't fit. Nothing happens while every window is inside, which is the
   // common case (growing the area, or a nudge that strands nothing), so an
   // ordinary resize never disturbs a layout.
-  const recoveredAreaRef = useRef<{ w: number; h: number } | null>(null)
+  //
+  // The area each workspace was last laid out in is kept apart, so a tab that
+  // was hidden through a resize is recovered when it is shown again.
+  const recoveredAreaRef = useRef<Map<number, { w: number; h: number }>>(new Map())
   useEffect(() => {
     const { w, h } = areaSize
     if (w < MIN_CREDIBLE_AREA || h < MIN_CREDIBLE_AREA) return
-    const last = recoveredAreaRef.current
+    const workspaceId = state.activeWorkspaceId
+    const last = recoveredAreaRef.current.get(workspaceId)
     if (last && last.w === w && last.h === h) return   // measure() re-fires with equal dims
-    recoveredAreaRef.current = { w, h }
+    recoveredAreaRef.current.set(workspaceId, { w, h })
 
     // Minimized windows are included deliberately: they are display:none, so
     // recovering them now is what makes restoring one land in view.
     const current = new Map<string, Rect>()
     for (const win of state.windows.values()) {
-      if (!win.visible) continue
+      if (!win.visible || workspaceOf(state, win.windowId) !== workspaceId) continue
       const id = String(win.windowId)
       const placed = placedRef.current.get(id)
       if (!placed) continue   // not laid out yet — placement below will fit it
@@ -349,7 +363,8 @@ export function MDIArea() {
       placedRef.current.set(id, { x: next.x, y: next.y })
     }
     if (rects.size > 0) setForced(prev => ({ gen: prev.gen + 1, rects }))
-  }, [areaSize, state.windows])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [areaSize, state.windows, state.activeWorkspaceId])
 
   const handleAction = useCallback((action: string, windowId: number, params: Record<string, unknown> = {}) => {
     // Toolbar buttons map to the generic toolbar_action dispatcher in Python,
@@ -394,36 +409,54 @@ export function MDIArea() {
     }
   }, [sendAction])
 
-  const visibleWindows = Array.from(state.windows.values())
+  // Every workspace's windows stay mounted, so switching tabs is instant and no
+  // figure rebuilds; those of the tabs not on screen are display:none, the
+  // same as a minimized window. Layout only ever considers the tab on screen.
+  const mountedWindows = Array.from(state.windows.values())
     .filter(w => w.visible && w.windowId !== movieClaimedWindowId)
+  const onScreen = (w: SpyDEWindow) => workspaceOf(state, w.windowId) === state.activeWorkspaceId
+  const visibleWindows = mountedWindows.filter(onScreen)
 
   // Assign each window a non-overlapping initial position. Already-placed windows
   // keep their slot; NEW windows are packed into the first free gap — so result
   // windows don't bury each other. Uses each window's CURRENT live rect (which
   // reflects manual resizes) when known, so a new window's free-slot search
   // doesn't land on top of a window the user has enlarged.
+  //
+  // Placement is per workspace: a window only avoids the windows of its own tab,
+  // and one born while its tab is hidden still gets its own free slot.
   const placements = new Map<string, { x: number; y: number }>()
-  const taken: Rect[] = []
-  for (const win of visibleWindows) {
+  const takenByWorkspace = new Map<number, Rect[]>()
+  const takenIn = (win: SpyDEWindow) => {
+    const workspaceId = workspaceOf(state, win.windowId)
+    let taken = takenByWorkspace.get(workspaceId)
+    if (!taken) {
+      // Open carets are obstacles too. Without this a fit/DPC/strain run drops
+      // its own result window straight onto the caret that started it, and the
+      // window's figure iframe then swallows every click meant for the panel.
+      // Only the tab on screen can have an open caret.
+      taken = workspaceId === state.activeWorkspaceId ? [...caretRectsRef.current.values()] : []
+      takenByWorkspace.set(workspaceId, taken)
+    }
+    return taken
+  }
+  for (const win of mountedWindows) {
     const id = String(win.windowId)
     const placed = placedRef.current.get(id)
     if (!placed) continue
     const live = liveRectsRef.current.get(id)
     const { w, h } = live ? { w: live.w, h: live.h } : windowSize(win.aspect)
-    taken.push({ x: placed.x, y: placed.y, w, h })
+    takenIn(win).push({ x: placed.x, y: placed.y, w, h })
     placements.set(id, placed)
   }
-  // Open carets are obstacles too. Without this a fit/DPC/strain run drops its
-  // own result window straight onto the caret that started it, and the window's
-  // figure iframe then swallows every click meant for the panel.
-  for (const caret of caretRectsRef.current.values()) taken.push(caret)
   // Read the LIVE area size (the `areaSize` state can still be the default when
   // the first windows arrive); `areaSize` just forces a re-render on resize.
   const areaW = areaRef.current?.clientWidth || areaSize.w
   const areaH = areaRef.current?.clientHeight || areaSize.h
-  for (const win of visibleWindows) {
+  for (const win of mountedWindows) {
     const id = String(win.windowId)
     if (placedRef.current.has(id)) continue
+    const taken = takenIn(win)
     const { w, h } = windowSize(win.aspect)
     const slot = findFreeSlot(w, h, taken, areaW, areaH, taken.length)
     placedRef.current.set(id, slot)
@@ -472,7 +505,7 @@ export function MDIArea() {
         onDragOver={onAreaDragOver}
         onDrop={onAreaDrop}
       >
-        {visibleWindows.map((win) => {
+        {mountedWindows.map((win) => {
           const id = String(win.windowId)
           const pos = placements.get(id) ?? { x: 40, y: 40 }
           const { w: initW, h: initH } = windowSize(win.aspect)
@@ -501,7 +534,7 @@ export function MDIArea() {
               onAction={handleAction}
               zIndex={getZ(id)}
               onCaretRectChange={(r: Rect | null) => setCaretRect(id, r)}
-              hidden={minimized.has(id)}
+              hidden={minimized.has(id) || !onScreen(win)}
               acceptSignalDrop={win.isNavigator}
               onSignalDrop={(srcId) =>
                 sendAction('add_navigator_from_window', { source_window_id: srcId }, win.windowId)}
@@ -539,7 +572,9 @@ const styles: Record<string, React.CSSProperties> = {
   minBar: {
     display: 'flex', alignItems: 'center', gap: 6,
     padding: '4px 8px', flexShrink: 0,
-    background: '#181825', borderBottom: '1px solid #313244',
+    // The window area's own color: the shelf is part of the workspace on
+    // screen, under its folder tab, not another frame bar.
+    background: '#11111b', borderBottom: '1px solid #313244',
   },
   area: {
     flex: 1,

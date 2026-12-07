@@ -14,7 +14,7 @@
  * with the other three available from the same row.
  */
 import React from 'react'
-import { useSpyDE } from '../kernel/SpyDEContext'
+import { useSpyDE, windowsOfActiveWorkspace } from '../kernel/SpyDEContext'
 import { AnchoredMenu } from './AnchoredMenu'
 import type { ComposeMode } from './composeDrop'
 
@@ -54,7 +54,7 @@ export function AddFigureMenu({ cellId, hasFigure, onClose, onFill }: {
   // list read as four identical rows with nothing to choose between. Disambiguate
   // only the ones that actually collide (an unambiguous name stays clean).
   const windows = React.useMemo(() => {
-    const list = Array.from(state.windows.values()).filter(w => w.visible !== false)
+    const list = windowsOfActiveWorkspace(state).filter(w => w.visible !== false)
     const seen = new Map<string, number>()
     for (const w of list) {
       const k = `${w.isNavigator ? 'N' : 'S'}:${w.title}`
@@ -68,7 +68,7 @@ export function AddFigureMenu({ cellId, hasFigure, onClose, onFill }: {
       used.set(k, n)
       return { ...w, label: `${w.title} (${n})` }
     })
-  }, [state.windows])
+  }, [state])
 
   const pick = (windowId: number) => {
     onClose()

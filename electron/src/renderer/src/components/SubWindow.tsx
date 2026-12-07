@@ -283,6 +283,7 @@ export function SubWindow({
   return (
     <div
       data-testid="subwindow"
+      data-window-id={windowId}
       style={{ ...styles.window, ...frame, zIndex, ...(hidden ? { display: 'none' } : {}) }}
       onMouseDown={() => onFocus(id)}
       onMouseEnter={showToolbar}

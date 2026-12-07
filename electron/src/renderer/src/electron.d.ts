@@ -7,6 +7,7 @@ declare global {
       onMessage: (cb: (msg: Record<string, unknown>) => void) => () => void
       onStream: (cb: (text: string, kind: 'stdout' | 'stderr') => void) => () => void
       onTile: (cb: () => void) => () => void
+      onWorkspaceCommand?: (cb: (command: string) => void) => () => void
       onOpenDashboard: (cb: () => void) => () => void
       onStartGuide: (cb: (id: string) => void) => () => void
       onOpenStackDialog: (cb: () => void) => () => void

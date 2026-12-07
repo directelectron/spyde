@@ -19,6 +19,10 @@ import {
 import { dlog, dragDumpToConsole } from './dragDiag'
 import { EnvSetupOverlay } from '../components/EnvSetupOverlay'
 
+/** A tab of the MDI: its own datasets, windows and console (see
+ *  spyde/backend/_session_workspaces.py). */
+export interface Workspace { id: number; name: string }
+
 // Re-export the report doc types so components import them from the kernel
 // context (the single import surface the rest of the renderer already uses).
 export type {
@@ -304,6 +308,35 @@ interface State extends ShellState {
   consoleVars: ConsoleVarEntry[]            // live variable table (chips + signal-ref resolution)
   consoleCompletions: { completeId: number; matches: string[] } | null
   consolePreview: ConsolePreviewResult | null   // last live-preview reply (the eye-toggled slot)
+  // Workspaces (tabs). Window ids are global, so all the per-window maps above
+  // need nothing more than this window → workspace map.
+  workspaces: Workspace[]
+  activeWorkspaceId: number
+  nextWorkspaceId: number
+  windowWorkspace: Map<number, number>
+  // The window each workspace had focused, restored when it is shown again.
+  workspaceActiveWindow: Map<number, number | null>
+}
+
+/** The workspace a window belongs to — the active one until the backend says. */
+export function workspaceOf(state: State, windowId: number): number {
+  return state.windowWorkspace.get(windowId) ?? state.activeWorkspaceId
+}
+
+/** The windows of the workspace on screen. */
+export function windowsOfActiveWorkspace(state: State): SpyDEWindow[] {
+  return Array.from(state.windows.values())
+    .filter(w => workspaceOf(state, w.windowId) === state.activeWorkspaceId)
+}
+
+/** The window to focus in a workspace: the one it last had, else its first
+ *  signal window, else its first window. */
+function focusFor(state: State, workspaceId: number): number | null {
+  const remembered = state.workspaceActiveWindow.get(workspaceId)
+  const mine = Array.from(state.windows.values())
+    .filter(w => workspaceOf(state, w.windowId) === workspaceId)
+  if (remembered != null && mine.some(w => w.windowId === remembered)) return remembered
+  return (mine.find(w => !w.isNavigator) ?? mine[0])?.windowId ?? null
 }
 
 // First-run environment setup progress: the shell's, re-exported.
@@ -343,16 +376,110 @@ type Action =
   | { type: 'SIGNAL_TREE'; windowId: number; tree: TreeNode; activeSignalId?: number }
   | { type: 'NAVIGATOR_OPTIONS'; windowId: number; names: string[]; current?: string | null }
   | { type: 'PLAYBACK'; playing: boolean; speed: number; loop: boolean }
-  | { type: 'CONSOLE_RESULT'; result: ConsoleResult }
-  | { type: 'CONSOLE_VARS'; vars: ConsoleVarEntry[] }
-  | { type: 'CONSOLE_COMPLETIONS'; completeId: number; matches: string[] }
-  | { type: 'CONSOLE_PREVIEW_RESULT'; preview: ConsolePreviewResult }
+  | { type: 'CONSOLE_RESULT'; result: ConsoleResult; workspaceId?: number | null }
+  | { type: 'CONSOLE_VARS'; vars: ConsoleVarEntry[]; workspaceId?: number | null }
+  | { type: 'CONSOLE_COMPLETIONS'; completeId: number; matches: string[]; workspaceId?: number | null }
+  | { type: 'CONSOLE_PREVIEW_RESULT'; preview: ConsolePreviewResult; workspaceId?: number | null }
+  | { type: 'WINDOW_WORKSPACE'; windowId: number; workspaceId: number }
+  | { type: 'WORKSPACE_NEW' }
+  | { type: 'WORKSPACE_SWITCH'; workspaceId: number }
+  | { type: 'WORKSPACE_STEP'; step: 1 | -1 }
+  | { type: 'WORKSPACE_RENAME'; workspaceId: number; name: string }
+  | { type: 'WORKSPACE_CLOSED'; workspaceId: number }
   | { type: 'REPORT_STATE'; report: ReportDocState }
   | { type: 'REPORT_FIGURE'; cellId: string; figure: SpyDEFigure }
   | { type: 'PHASE_FIGURE'; phaseId: string; figure: SpyDEFigure }
   | { type: 'PHASE_SETUP'; setup: PhaseSetupMessage }
 
+/** Show another workspace: remember where this one was focused, restore that
+ *  one's focus, and clear the console strip, which belongs to the tab left. */
+function switchWorkspace(state: State, workspaceId: number): State {
+  if (workspaceId === state.activeWorkspaceId
+      || !state.workspaces.some(w => w.id === workspaceId)) return state
+  const workspaceActiveWindow = new Map(state.workspaceActiveWindow)
+  workspaceActiveWindow.set(state.activeWorkspaceId, state.activeWindowId)
+  const next = { ...state, workspaceActiveWindow, activeWorkspaceId: workspaceId }
+  return {
+    ...next,
+    activeWindowId: focusFor(next, workspaceId),
+    consoleResult: null,
+    consoleVars: [],
+    consoleCompletions: null,
+    consolePreview: null,
+  }
+}
+
+function workspaceReducer(state: State, action: Action): State | null {
+  switch (action.type) {
+    case 'WINDOW_WORKSPACE': {
+      if (state.windowWorkspace.get(action.windowId) === action.workspaceId) return state
+      const windowWorkspace = new Map(state.windowWorkspace)
+      windowWorkspace.set(action.windowId, action.workspaceId)
+      return { ...state, windowWorkspace }
+    }
+    case 'WORKSPACE_NEW': {
+      const id = state.nextWorkspaceId
+      const added = {
+        ...state,
+        workspaces: [...state.workspaces, { id, name: `Workspace ${id}` }],
+        nextWorkspaceId: id + 1,
+      }
+      return switchWorkspace(added, id)
+    }
+    case 'WORKSPACE_SWITCH':
+      return switchWorkspace(state, action.workspaceId)
+    case 'WORKSPACE_STEP': {
+      const n = state.workspaces.length
+      const at = state.workspaces.findIndex(w => w.id === state.activeWorkspaceId)
+      return switchWorkspace(state, state.workspaces[(at + action.step + n) % n].id)
+    }
+    case 'WORKSPACE_RENAME':
+      return {
+        ...state,
+        workspaces: state.workspaces.map(w =>
+          w.id === action.workspaceId ? { ...w, name: action.name } : w),
+      }
+    case 'WORKSPACE_CLOSED': {
+      const at = state.workspaces.findIndex(w => w.id === action.workspaceId)
+      if (at < 0) return state
+      const workspaces = state.workspaces.filter(w => w.id !== action.workspaceId)
+      if (workspaces.length === 0) workspaces.push({ id: state.nextWorkspaceId, name: `Workspace ${state.nextWorkspaceId}` })
+      let next: State = { ...state, workspaces }
+      if (state.activeWorkspaceId === action.workspaceId) {
+        // The neighbour to the left, as a browser does; the first tab's is the right.
+        next = switchWorkspace(next, workspaces[Math.max(0, at - 1)].id)
+      }
+      // The backend closed this workspace's windows one by one; anything it
+      // never knew about (a window record made from a stray message) goes too.
+      for (const [windowId, workspaceId] of state.windowWorkspace) {
+        if (workspaceId === action.workspaceId) {
+          next = spydeReducer(next, { type: 'WINDOW_CLOSED', windowId })
+        }
+      }
+      const workspaceActiveWindow = new Map(next.workspaceActiveWindow)
+      workspaceActiveWindow.delete(action.workspaceId)
+      return {
+        ...next, workspaceActiveWindow,
+        nextWorkspaceId: Math.max(next.nextWorkspaceId,
+          ...workspaces.map(w => w.id + 1)),
+      }
+    }
+    case 'CONSOLE_RESULT':
+    case 'CONSOLE_VARS':
+    case 'CONSOLE_COMPLETIONS':
+    case 'CONSOLE_PREVIEW_RESULT':
+      // A cell still running in a tab the user has left must not write over
+      // the console of the one on screen.
+      if (action.workspaceId != null && action.workspaceId !== state.activeWorkspaceId) return state
+      return null
+    default:
+      return null
+  }
+}
+
 function spydeReducer(state: State, action: Action): State {
+  const workspaceResult = workspaceReducer(state, action)
+  if (workspaceResult !== null) return workspaceResult
   switch (action.type) {
     case 'READY':
       return {
@@ -392,6 +519,11 @@ function spydeReducer(state: State, action: Action): State {
 
       // Attach figure to its window (create window record if needed)
       const newWindows = new Map(state.windows)
+      let windowWorkspace = state.windowWorkspace
+      if (!windowWorkspace.has(action.windowId)) {
+        windowWorkspace = new Map(windowWorkspace)
+        windowWorkspace.set(action.windowId, state.activeWorkspaceId)
+      }
       if (!newWindows.has(action.windowId)) {
         newWindows.set(action.windowId, {
           windowId: action.windowId,
@@ -427,11 +559,13 @@ function spydeReducer(state: State, action: Action): State {
       }
       newWindows.set(action.windowId, win)
 
-      // Default the active (sidebar-controlled) window to the first signal panel.
+      // Default the active (sidebar-controlled) window to the first signal panel
+      // of the workspace on screen.
+      const onScreen = windowWorkspace.get(action.windowId) === state.activeWorkspaceId
       const activeWindowId = state.activeWindowId ??
-        (action.isNavigator ? null : action.windowId)
+        (action.isNavigator || !onScreen ? null : action.windowId)
 
-      return { ...state, windows: newWindows, figures: newFigures, activeWindowId }
+      return { ...state, windows: newWindows, figures: newFigures, activeWindowId, windowWorkspace }
     }
 
     case 'WINDOW_TITLE': {
@@ -477,8 +611,11 @@ function spydeReducer(state: State, action: Action): State {
         if (!m.has(action.windowId)) return m
         const n = new Map(m); n.delete(action.windowId); return n
       }
+      const windowWorkspace = new Map(state.windowWorkspace)
+      windowWorkspace.delete(action.windowId)
       const activeWindowId = state.activeWindowId === action.windowId
-        ? (newWindows.size ? [...newWindows.keys()][0] : null)
+        ? ([...newWindows.keys()].find(id =>
+            (windowWorkspace.get(id) ?? state.activeWorkspaceId) === state.activeWorkspaceId) ?? null)
         : state.activeWindowId
       // Selectors are keyed by selector_id (not window id) — prune every row
       // whose OWNING window closed.
@@ -509,6 +646,7 @@ function spydeReducer(state: State, action: Action): State {
         subItems: drop(state.subItems),
         computingWindows,
         activeWindowId,
+        windowWorkspace,
       }
     }
 
@@ -738,6 +876,13 @@ interface SpyDEContextValue {
   // "Tile" button can trigger it without threading window-layout state (which
   // lives in MDIArea's local refs) through the shared context.
   tileWindowsRef: React.MutableRefObject<(() => void) | null>
+  // Workspaces (tabs): show one, make one, step through them, name one, and
+  // close one — which closes its windows and frees its data in the backend.
+  newWorkspace: () => void
+  switchWorkspace: (workspaceId: number) => void
+  stepWorkspace: (step: 1 | -1) => void
+  renameWorkspace: (workspaceId: number, name: string) => void
+  closeWorkspace: (workspaceId: number) => void
   // What kind of thing is currently being dragged (set from window-level
   // dragstart/dragend/drop capture listeners by inspecting the drag's MIME
   // types). 'window' = a window/figure pill (carries a source window); null =
@@ -790,6 +935,11 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
     consoleVars: [],
     consoleCompletions: null,
     consolePreview: null,
+    workspaces: [{ id: 1, name: 'Workspace 1' }],
+    activeWorkspaceId: 1,
+    nextWorkspaceId: 2,
+    windowWorkspace: new Map(),
+    workspaceActiveWindow: new Map(),
   })
 
   // The figure bridge — iframe registry, state retention and replay — now lives
@@ -1111,6 +1261,14 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
           dispatch({ type: 'WINDOW_CLOSED', windowId: msg.window_id })
           break
 
+        case 'window_workspace':
+          dispatch({ type: 'WINDOW_WORKSPACE', windowId: msg.window_id, workspaceId: msg.workspace_id })
+          break
+
+        case 'workspace_closed':
+          dispatch({ type: 'WORKSPACE_CLOSED', workspaceId: msg.workspace_id })
+          break
+
         case 'window_computing':
           dispatch({
             type: 'WINDOW_COMPUTING',
@@ -1323,11 +1481,12 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
               durationMs: Number(msg.duration_ms ?? 0),
               result: msg.result ?? null,
             },
+            workspaceId: msg.workspace_id as number | null | undefined,
           })
           break
 
         case 'console_vars':
-          dispatch({ type: 'CONSOLE_VARS', vars: msg.vars ?? [] })
+          dispatch({ type: 'CONSOLE_VARS', vars: msg.vars ?? [], workspaceId: msg.workspace_id })
           break
 
         case 'console_completions':
@@ -1335,6 +1494,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
             type: 'CONSOLE_COMPLETIONS',
             completeId: msg.complete_id,
             matches: msg.matches ?? [],
+            workspaceId: msg.workspace_id as number | null | undefined,
           })
           break
 
@@ -1357,6 +1517,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
               reason: String(msg.reason ?? ''),
               elapsedMs: Number(msg.elapsed_ms ?? 0),
             },
+            workspaceId: msg.workspace_id as number | null | undefined,
           })
           break
 
@@ -1840,6 +2001,56 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
     window.electron.action('set_active', { window_id: windowId }, windowId)
   }
 
+  // The backend opens new data into the active workspace and binds the
+  // console to it, so tell it on every switch, with the window to focus.
+  const activeWorkspace = state.workspaces.find(w => w.id === state.activeWorkspaceId)
+  const activeWindowRef = useRef(state.activeWindowId)
+  activeWindowRef.current = state.activeWindowId
+  useEffect(() => {
+    window.electron.action('workspace_activate',
+      { workspace_id: state.activeWorkspaceId, name: activeWorkspace?.name })
+    const windowId = activeWindowRef.current
+    if (windowId != null) window.electron.action('set_active', { window_id: windowId }, windowId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.activeWorkspaceId])
+
+  const newWorkspace = useCallback(() => dispatch({ type: 'WORKSPACE_NEW' }), [])
+  const switchWorkspaceTo = useCallback(
+    (workspaceId: number) => dispatch({ type: 'WORKSPACE_SWITCH', workspaceId }), [])
+  const stepWorkspace = useCallback(
+    (step: 1 | -1) => dispatch({ type: 'WORKSPACE_STEP', step }), [])
+  const renameWorkspace = useCallback((workspaceId: number, name: string) => {
+    dispatch({ type: 'WORKSPACE_RENAME', workspaceId, name })
+    window.electron.action('workspace_rename', { workspace_id: workspaceId, name })
+  }, [])
+  const closeWorkspace = useCallback((workspaceId: number) => {
+    window.electron.action('workspace_close', { workspace_id: workspaceId })
+  }, [])
+
+  // Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+T. The main process catches real key
+  // presses before any frame does, so they work while a figure has the
+  // keyboard, and keeps them from the page. A key that reaches the page anyway
+  // (one synthesised straight into it) is handled here.
+  useEffect(() => {
+    const run = (command: string) => {
+      if (command === 'new') dispatch({ type: 'WORKSPACE_NEW' })
+      else if (command === 'next') dispatch({ type: 'WORKSPACE_STEP', step: 1 })
+      else if (command === 'previous') dispatch({ type: 'WORKSPACE_STEP', step: -1 })
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey) return
+      let command: string | null = null
+      if (e.ctrlKey && e.key === 'Tab') command = e.shiftKey ? 'previous' : 'next'
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 't') command = 'new'
+      if (command === null) return
+      e.preventDefault()
+      run(command)
+    }
+    window.addEventListener('keydown', onKey, true)
+    const dispose = window.electron.onWorkspaceCommand?.(run)
+    return () => { window.removeEventListener('keydown', onKey, true); dispose?.() }
+  }, [])
+
   const clearNavShapePrompt = () => dispatch({ type: 'NAV_SHAPE_PROMPT', prompt: null })
   const openStackDialog = () => setStackDialogOpen(true)
   const closeStackDialog = () => setStackDialogOpen(false)
@@ -1865,6 +2076,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
       gpuHelpDialogOpen, openGpuHelpDialog, closeGpuHelpDialog,
       reportDialogOpen, openReportDialog, closeReportDialog,
       tileWindowsRef, dragKind,
+      newWorkspace, switchWorkspace: switchWorkspaceTo, stepWorkspace, renameWorkspace, closeWorkspace,
     }}>
       {children}
       {state.envSetup && !state.backendExited && (
