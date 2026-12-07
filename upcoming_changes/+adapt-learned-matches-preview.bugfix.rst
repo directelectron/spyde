@@ -1,1 +1,1 @@
-Adapting the neural spot detector now says "all marks learned" only when the preview agrees. It used to check the positions before the centre steps, which can move a detection back onto a spot marked "not a disk", so a circle could still be drawn on a mark it called learned.
+Adapting the neural spot detector now says "all marks learned" only when the preview agrees. It used to check the positions before the center steps, which can move a detection back onto a spot marked "not a disk", so a circle could still be drawn on a mark it called learned.

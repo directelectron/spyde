@@ -1,4 +1,4 @@
-"""The centre steps: re-place each detected disk on the raw frame at native resolution.
+"""The center steps: re-place each detected disk on the raw frame at native resolution.
 
 The detector finds disks on a rescaled, locally normalised working image, so its
 centre is only as good as that image. Two steps look again at the raw counts:
@@ -278,7 +278,7 @@ def _gpu_device(refiner):
 
 
 def step_ids(refine: bool, friedel: bool) -> list[str]:
-    """The centre steps a detection goes through, in order: none, the refine
+    """The center steps a detection goes through, in order: none, the refine
     step, or the refine step and then the Friedel-partner step."""
     if not refine:
         return []
@@ -287,7 +287,7 @@ def step_ids(refine: bool, friedel: bool) -> list[str]:
 
 def run_steps(frames, positions, spot_radius: float, model_ids: Sequence[str],
               device=None, device_frames=None):
-    """Run each centre step in ``model_ids`` over every frame's ``(n, 2)``
+    """Run each center step in ``model_ids`` over every frame's ``(n, 2)``
     positions. Returns ``(positions, sigmas)``: the moved positions, and per
     frame the uncertainty of the last step that moved each disk, or ``None``
     when no step reports one. A step whose network cannot load is skipped."""
@@ -309,7 +309,7 @@ def run_steps(frames, positions, spot_radius: float, model_ids: Sequence[str],
 
 
 def load_step(model_id: str, device=None):
-    """The network for one of the centre steps, from the registry; ``None``
+    """The network for one of the center steps, from the registry; ``None``
     with a warning when it cannot load, so detection still completes with the
     centres it has."""
     from . import registry

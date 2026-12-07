@@ -361,7 +361,7 @@ class TestAdapt:
 
     @pytest.mark.parametrize("friedel", [False, True])
     def test_marks_are_checked_where_the_preview_draws(self, cpu_models, friedel):
-        """With the centre steps on, the preview moves each detection up to half
+        """With the center steps on, the preview moves each detection up to half
         a spot radius, onto a marked spot as easily as off it. A mark judged
         learned on the unmoved decode could still have a circle drawn on it, so
         ``Working.peaks`` runs the same steps and lands where the preview does."""
@@ -370,8 +370,8 @@ class TestAdapt:
         from spyde.actions.find_vectors_neural import _find_vectors_single_frame_neural
         from spyde.models.adapt import Working
         base, _ = models.get_model(None)
-        centres = ((26, 26), (26, 70), (70, 26), (70, 70))
-        frame = _disk_pattern(centres=centres, radius=7.0)
+        centers = ((26, 26), (26, 70), (70, 26), (70, 70))
+        frame = _disk_pattern(centres=centers, radius=7.0)
         params = dict(PARAMS, spot_radius=7, refine_centres=True, friedel_partner=friedel)
         working = Working([frame], params, base)
         with torch.no_grad():
@@ -379,7 +379,30 @@ class TestAdapt:
         drawn = _find_vectors_single_frame_neural(
             frame, params["threshold"], params["min_distance"], bg_sigma=params["bg_sigma"],
             spot_radius=params["spot_radius"], refine_centres=True, friedel_partner=friedel)[2][:, :2]
-        assert len(drawn)
+        assert len(drawn) and len(ours) == len(drawn)
+        for point in drawn:
+            assert np.hypot(*(ours - point).T).min() < 1e-3
+
+    def test_marks_are_checked_without_what_the_beam_stop_hides(self, cpu_models):
+        """The preview drops detections under the beam stop; a mark is judged
+        on the same set, or a disk the preview hides could count as found."""
+        import torch
+        from spyde import models
+        from spyde.actions.find_vectors_neural import _find_vectors_single_frame_neural
+        from spyde.models.adapt import Working
+        base, _ = models.get_model(None)
+        frame = _disk_pattern(centres=((26, 26), (26, 70), (70, 26), (70, 70)), radius=7.0)
+        beamstop = np.zeros(frame.shape, bool)
+        beamstop[16:36, 16:36] = True
+        params = dict(PARAMS, spot_radius=7)
+        working = Working([frame], params, base, beamstop)
+        with torch.no_grad():
+            ours = working.peaks(base(working.x))[0][:, :2]
+        drawn = _find_vectors_single_frame_neural(
+            frame, params["threshold"], params["min_distance"], bg_sigma=params["bg_sigma"],
+            spot_radius=params["spot_radius"], beamstop_mask=beamstop)[2][:, :2]
+        assert len(drawn) and np.hypot(*(drawn - (26, 26)).T).min() > 7,             "the beam stop hides the disk under it"
+        assert len(ours) == len(drawn)
         for point in drawn:
             assert np.hypot(*(ours - point).T).min() < 1e-3
 

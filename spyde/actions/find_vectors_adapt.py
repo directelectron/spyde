@@ -216,10 +216,12 @@ class FindVectorsAdapt:
         marks: teach.PointMarks = snap["marks"]
         fields = marks.fields()
         frames = [_read_frame(snap["source"], field) for field in fields]
+        from spyde.actions.vector_overlay import _beamstop_for
         base, device = models.get_model(snap["base"])
         try:
+            beamstop_mask = _beamstop_for(self.tree, snap["source"], snap["params"])
             model, report = adapt(base, device, frames, [marks.at(f) for f in fields], snap["params"],
-                                  stop=snap["stop"])
+                                  stop=snap["stop"], beamstop_mask=beamstop_mask)
         finally:
             unregister = getattr(self.tree, "unregister_cancel", None)
             if unregister is not None:

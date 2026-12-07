@@ -82,7 +82,7 @@ class Working:
     """A stack of patterns at ``model``'s working resolution, with the decode
     parameters ``detect`` would use for them."""
 
-    def __init__(self, frames, params: dict, model):
+    def __init__(self, frames, params: dict, model, beamstop_mask=None):
         frames = np.stack([np.asarray(f, np.float32) for f in frames])
         spot_radius = float(params.get("spot_radius") or 0)
         spot_diameter = 2.0 * spot_radius if spot_radius > 0 else None
@@ -94,36 +94,44 @@ class Working:
         self.mask_radius = _mask_radius(work_diam)
         self.threshold = float(params.get("threshold", 0.3))
         self.shape = frames.shape[1:]
-        # The preview re-places each detection with the centre steps, which can
-        # move one up to half a spot radius, onto a marked spot as easily as
-        # off it. A mark only counts as learned where the preview agrees, so
-        # each pattern is stepped as the preview steps it: on its own, at its
-        # own spot radius (the Friedel step pools the beam over the patterns
-        # it is given, and a sparse one would borrow the others').
+        # A mark only counts as learned where the preview agrees, so each
+        # pattern's detections go through what the preview does after the
+        # decode: those under the beam stop dropped, the center steps (which
+        # can move one up to half a spot radius, onto a marked spot as easily
+        # as off it), then two closer than the minimum distance kept as one.
+        # Each pattern is stepped on its own, at its own spot radius: the
+        # Friedel step pools the beam over the patterns it is given, and a
+        # sparse one would borrow the others'.
         self.frames = frames
-        self.centre_steps = step_ids(bool(params.get("refine_centres", False)),
+        self.beamstop_mask = beamstop_mask
+        self.kept_apart_distance = float(params.get("min_distance", 4))
+        self.center_steps = step_ids(bool(params.get("refine_centres", False)),
                                      bool(params.get("friedel_partner", False)))
-        self.centre_radii = [spot_radius_px(frame, spot_radius) for frame in frames]
+        self.center_radii = [spot_radius_px(frame, spot_radius) for frame in frames]
         self.x = _build_input_stack(frames, torch.device("cpu"), self.factor, self.bg_sigma,
                                     int(getattr(model, "levels", 2)), auto_scale=True,
                                     mad_floor=getattr(model, "mad_floor", None))
 
     def peaks(self, outputs) -> list[np.ndarray]:
         """(N_i, 3) [y, x, score] per pattern, in ORIGINAL pixels, from a model's
-        outputs on ``x``: ``detect``'s decode and mapping back, then the
-        preview's centre steps."""
+        outputs on ``x``: ``detect``'s decode and mapping back, then what the
+        preview does with them (see ``__init__``)."""
+        from spyde.actions.find_vectors_neural import _apply_beamstop, _kept_apart
+
         found = decode_batch_centres(outputs[0], outputs[1], thresh=self.threshold,
                                      min_distance=self.min_distance,
                                      mask_logits=outputs[2] if len(outputs) > 2 else None,
                                      mask_radius=self.mask_radius).cpu().numpy()
         rows = [_frame_rows(found[found[:, 0] == b], self.shape, self.factor, with_width=False)
                 for b in range(outputs[0].shape[0])]
-        if self.centre_steps:
-            for frame, row, radius in zip(self.frames, rows, self.centre_radii):
-                positions, _ = run_steps(frame[None], [row[:, :2]], radius,
-                                         self.centre_steps, outputs[0].device)
-                row[:, :2] = positions[0]
-        return rows
+        rows = [_apply_beamstop(row, self.beamstop_mask, self.shape) for row in rows]
+        if self.center_steps:
+            for frame, row, radius in zip(self.frames, rows, self.center_radii):
+                if len(row):
+                    positions, _ = run_steps(frame[None], [row[:, :2]], radius,
+                                             self.center_steps, outputs[0].device)
+                    row[:, :2] = positions[0]
+        return [_kept_apart(row, None, self.kept_apart_distance)[0] for row in rows]
 
 
 # ── marks → training targets ─────────────────────────────────────────────────
@@ -337,11 +345,13 @@ def marks_learned(model, working: Working, marks: list[np.ndarray], disk_radius_
 def adapt(base, device, frames, marks: list[np.ndarray], params: dict, *,
           until_learned: bool = True, steps: int = STEPS, max_steps: int = MAX_STEPS,
           max_seconds: float = MAX_SECONDS, learning_rate: float = LEARNING_RATE,
-          replay_weight: float = REPLAY_WEIGHT, seed: int = 0, stop: list | None = None):
+          replay_weight: float = REPLAY_WEIGHT, seed: int = 0, stop: list | None = None,
+          beamstop_mask=None):
     """Fine-tune a copy of ``base`` on ``marks`` (one ``[y, x, label]`` array per
     pattern in ``frames``, original pixels). ``params`` are the detector
     parameters the user tuned (``spot_radius``, ``min_distance``, ``bg_sigma``,
-    ``threshold``), so the copy is trained on exactly the input it will see.
+    ``threshold``), so the copy is trained on exactly the input it will see;
+    ``beamstop_mask`` is the one the preview excludes detections under.
 
     With ``until_learned`` (the default) it steps until :func:`marks_learned`
     holds for every mark (checked every other step, never before ``MIN_STEPS``),
@@ -363,7 +373,7 @@ def adapt(base, device, frames, marks: list[np.ndarray], params: dict, *,
     with accelerator_lock(device):
         base = base.to(device).eval()
         model = copy.deepcopy(base).eval()           # BatchNorm statistics stay frozen
-        working = Working(frames, params, base)
+        working = Working(frames, params, base, beamstop_mask)
         labels = mark_targets(base, working, marks, disk_radius, device)
         before = original_f1(base, device)
     for p in model.parameters():

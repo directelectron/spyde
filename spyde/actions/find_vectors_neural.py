@@ -118,7 +118,7 @@ def _neural_peaks(frame: np.ndarray, pred: np.ndarray, counts_radius: float,
     """The model's ``(N, 4) [y, x, score, width]`` -> the stored peak record
     ``(N, PEAK_COLS) [y, x, intensity, confidence, sigma]``. One function for the
     batch and the single-frame preview, so both give identical columns.
-    ``refined_sigma`` is the centre steps' own uncertainty (NaN for a disk they
+    ``refined_sigma`` is the center steps' own uncertainty (NaN for a disk they
     left where it was); when they ran it is the sigma column, else the
     counting-noise limit is. The two are never mixed in one frame: the
     counting-noise limit is tens of times smaller, so a disk the steps declined
@@ -140,7 +140,7 @@ def _neural_peaks(frame: np.ndarray, pred: np.ndarray, counts_radius: float,
 
 def _refined(frames, preds, spot_radius, refine=False, friedel=False, device=None,
              device_frames=None):
-    """Run the centre steps over a chunk's beam-stop-filtered ``(N, 4)``
+    """Run the center steps over a chunk's beam-stop-filtered ``(N, 4)``
     predictions, one batch per step for the whole chunk: the refine step, then,
     when ``friedel`` is set, the Friedel-partner step on the refined centres.
     Returns the predictions with refined ``[y, x]`` and, per frame, the
@@ -170,7 +170,7 @@ def _kept_apart(pred: np.ndarray, sigma, min_distance: float):
     stays.
 
     The detector spaces its detections by *min_distance* before their centres
-    are placed, and both the sub-pixel placement and the centre steps then
+    are placed, and both the sub-pixel placement and the center steps then
     move them. Two detections of one disk end up on its centre together, and
     the disk is counted twice or three times (measured on si_grains at a
     background scale of 4 px: 616 pairs under 1 px apart in 788 vectors)."""
@@ -214,7 +214,7 @@ def _find_vectors_single_frame_neural(
                                        # None → auto (12, size-scaled for big disks).
     spot_radius: Optional[float] = None,   # user Spot-size (px radius) override for
                                            # the canonical rescale; None → auto.
-    refine_centres: bool = False,          # the centre steps; see _refined
+    refine_centres: bool = False,          # the center steps; see _refined
     friedel_partner: bool = False,
 ):
     """Neural detector for one diffraction pattern.
@@ -443,7 +443,7 @@ def _neural_block(b4d, threshold, min_dist, subpixel, beamstop_mask, model_id,
 
             from spyde.models.device_frames import leased_frame_buffers
             device_frames = None
-            # The detector and both centre steps read the chunk from one upload,
+            # The detector and both center steps read the chunk from one upload,
             # into buffers this worker reuses for its next chunk.
             with leased_frame_buffers() as buffers:
                 with (mps_lock or contextlib.nullcontext()):
