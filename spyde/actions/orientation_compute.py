@@ -370,35 +370,24 @@ def _chunk_ipf_rgb(result4: np.ndarray, template_quats: np.ndarray,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# GPU matching (pyxem's own CUDA kernels, on CuPy arrays)
+# GPU matching (pyxem's matcher on torch, spyde.external.pyxem)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# pyxem's GPU matcher is two numba.cuda kernels (the radial integration and the
-# template correlation) fed CuPy arrays, so it needs both. Probed once per
-# process: a failed CUDA initialisation does not fix itself mid-run.
+# Probed once per process: a failed CUDA initialisation does not fix itself
+# mid-run.
 _gpu_matching_state: dict = {"checked": False, "ok": False}
 _gpu_matching_lock = threading.Lock()
 
-# Detector dtypes uploaded as they are: the radial-integration kernel multiplies
-# every pixel by a float64 weight, so integers and float32 widen exactly on the
-# device, and 16-bit frames cross the bus at a quarter of the float64 size.
-_GPU_UPLOAD_DTYPES = {
-    np.dtype(t) for t in (np.uint8, np.int8, np.uint16, np.int16, np.uint32,
-                          np.int32, np.float32, np.float64)
-}
-
 
 def gpu_matching_available() -> bool:
-    """True when pyxem's GPU template matcher can run in this process: CuPy
-    with a CUDA device, and numba.cuda for pyxem's kernels (``is_available``
-    is False without libNVVM, which only a CUDA toolkit provides)."""
+    """True when torch has a CUDA device in this process, so pyxem's matcher can
+    run on the GPU through :mod:`spyde.external.pyxem.torch_template_matching`."""
     with _gpu_matching_lock:
         if not _gpu_matching_state["checked"]:
             ok = False
             try:
-                import cupy
-                from numba import cuda
-                ok = cupy.cuda.runtime.getDeviceCount() > 0 and cuda.is_available()
+                from spyde.external.pyxem.torch_template_matching import cuda_device
+                ok = cuda_device() is not None
             except Exception as e:
                 log.debug("[orientation] GPU matching unavailable: %s", e)
             _gpu_matching_state["ok"] = bool(ok)
@@ -412,16 +401,8 @@ def _gpu_lane_allowed() -> bool:
     in ``compute_dispatch.split_workers_for_gpu`` use, so the worker the
     dispatcher treats as the GPU lane is the one that actually uses the GPU."""
     from spyde.actions.find_vectors.gpu_runtime import _gpu_task_allowed
-    # Policy first: a CPU-lane worker never imports CuPy or touches the device.
+    # Policy first: a CPU-lane worker never asks torch about CUDA.
     return _gpu_task_allowed() and gpu_matching_available()
-
-
-def _slice_weight_totals(factors, factors_slice) -> np.ndarray:
-    """Total weight of each polar bin — the denominator of pyxem's ``mean=True``
-    radial integration, which its GPU kernel does not offer."""
-    edges = np.concatenate(([0.0], np.cumsum(np.asarray(factors, dtype=float))))
-    factors_slice = np.asarray(factors_slice)
-    return edges[factors_slice[:, 1]] - edges[factors_slice[:, 0]]
 
 
 def _match_patterns_gpu(block, cache, integrated, r_tmpl, theta_tmpl,
@@ -431,109 +412,27 @@ def _match_patterns_gpu(block, cache, integrated, r_tmpl, theta_tmpl,
     Returns (ny, nx, k, 4) float64 rows exactly as ``_mixed_matching_lib_to_polar``
     gives them on the CPU (in-plane angle still a bin index).
 
-    The whole chunk crosses to the device once and pyxem's radial integration
-    kernel runs batched over it. pyxem's correlation kernel takes one polar image
-    per launch, so it is launched once per pattern; everything around it — the
-    best in-plane shift, mirror against direct, the n best templates — is
-    ``_mixed_matching_lib_to_polar``'s selection done for a batch of patterns at
-    a time. Calling that function per pattern instead costs ~4 ms of host work
-    per pattern (measured), more than the kernel itself.
-
-    No ``PYXEM_LOCK``: that lock guards numba's CPU threading layer, and nothing
-    here runs a CPU ``parallel=True`` kernel — both pyxem kernels are numba.cuda,
-    and numba compiles them under its own compiler lock.
+    No ``PYXEM_LOCK``: that lock guards numba's CPU threading layer, and the
+    torch path runs no numba code.
     """
-    import cupy as cp
-    from pyxem.utils._azimuthal_integrations import _slice_radial_integrate_cupy
     from spyde.actions.find_vectors.gpu_runtime import _gpu_slots
+    from spyde.device_lock import accelerator_lock
+    from spyde.external.pyxem.torch_template_matching import (
+        cuda_device, index_cartesian_patterns,
+    )
 
-    NR, NA = cache["NR"], cache["NA"]
     ny, nx = block.shape[0], block.shape[1]
-    n = ny * nx
-    frames = np.asarray(block).reshape((n,) + tuple(block.shape[2:]))
-    if frames.dtype not in _GPU_UPLOAD_DTYPES or not frames.dtype.isnative:
-        frames = frames.astype(np.float64)
-    totals = _slice_weight_totals(cache["factors"], cache["factors_slice"])
-
+    frames = np.asarray(block).reshape((ny * nx,) + tuple(block.shape[2:]))
+    device = cuda_device()
     # Bounds how many chunks hold device memory at once (SPYDE_FV_GPU_CONC),
     # shared with find_vectors so the two never oversubscribe one card.
-    with _gpu_slots():
-        frames_d = cp.asarray(frames)
-        sums = _slice_radial_integrate_cupy(
-            frames_d, cp.asarray(cache["factors"]),
-            cp.asarray(cache["factors_slice"]), cp.asarray(cache["slices"]),
-            None, NR, NA,
-        )                                                   # (n, NR, NA)
-        del frames_d
-        totals_d = cp.asarray(totals.reshape(NR, NA))
-        polar = cp.where(totals_d > 0,
-                         sums / cp.where(totals_d > 0, totals_d, 1.0), 0.0)
-        del sums
-        polar = cp.nan_to_num(polar ** gamma)
-        polar = cp.ascontiguousarray(polar.transpose(0, 2, 1))   # (n, NA, NR)
-
-        rows = _correlate_and_select_gpu(polar, r_tmpl, theta_tmpl,
-                                         int_templates, k)
+    with _gpu_slots(), accelerator_lock(device):
+        rows = index_cartesian_patterns(
+            frames, cache["factors"], cache["factors_slice"], cache["slices"],
+            cache["NR"], cache["NA"], integrated, r_tmpl, theta_tmpl, int_templates,
+            None, 1.0, k, gamma=gamma, device=device,
+        )
     return rows.reshape(ny, nx, k, 4)
-
-
-# Device memory for one batch of correlation tables (direct + mirror, float32,
-# templates x in-plane bins per pattern). The batch only amortises the
-# selection's kernel launches, so a modest budget already saturates it.
-_GPU_CORRELATION_BUDGET = 256 * 2**20
-
-
-def _correlate_and_select_gpu(polar, r_tmpl, theta_tmpl, int_templates, k):
-    """pyxem's correlation kernel per polar image, then pyxem's selection
-    (``_match_polar_to_polar_library_gpu`` + ``_mixed_matching_lib_to_polar``
-    with ``frac_keep=1``) over a batch of images at once.
-
-    polar : (n, NA, NR) CuPy. Returns (n, k, 4) NumPy float64 rows
-    [template, correlation, in-plane bin, mirror ±1].
-    """
-    import cupy as cp
-    from numba import cuda
-    from pyxem.utils.cuda_utils import _correlate_polar_image_to_library_gpu, TPB
-
-    n, n_shifts = polar.shape[0], polar.shape[1]
-    n_templates = r_tmpl.shape[0]
-    batch = int(max(1, min(n, _GPU_CORRELATION_BUDGET
-                           // (2 * 4 * n_templates * n_shifts))))
-    correlation = cp.empty((batch, n_templates, n_shifts), dtype=cp.float32)
-    correlation_m = cp.empty_like(correlation)
-    # Wrapped once: numba converts (and synchronises on) a CuPy argument at
-    # every launch, which costs more than the launch itself.
-    polar_nb, r_nb, theta_nb, int_nb, corr_nb, corr_m_nb = (
-        cuda.as_cuda_array(a) for a in (
-            polar, cp.asarray(r_tmpl), cp.asarray(theta_tmpl),
-            cp.asarray(int_templates), correlation, correlation_m))
-    grid = (n_templates, int(np.ceil(n_shifts / TPB)))
-
-    rows = cp.empty((n, k, 4), dtype=cp.float64)
-    for start in range(0, n, batch):
-        size = min(batch, n - start)
-        for j in range(size):
-            _correlate_polar_image_to_library_gpu[grid, (1, TPB)](
-                polar_nb[start + j], r_nb, theta_nb, int_nb,
-                corr_nb[j], corr_m_nb[j])
-        c, cm = correlation[:size], correlation_m[:size]
-        shift = cp.argmax(c, axis=2)                       # (size, templates)
-        shift_m = cp.argmax(cm, axis=2)
-        best = cp.take_along_axis(c, shift[..., None], axis=2)[..., 0]
-        best_m = cp.take_along_axis(cm, shift_m[..., None], axis=2)[..., 0]
-        direct = best >= best_m                            # pyxem: ties go direct
-        cors = cp.where(direct, best, best_m)
-        angles = cp.where(direct, shift, shift_m)
-        if k == 1:
-            order = cp.argmax(cors, axis=1)[:, None]
-        else:
-            order = cp.argsort(-cors, axis=1)[:, :k]
-        out = rows[start:start + size]
-        out[..., 0] = order
-        out[..., 1] = cp.take_along_axis(cors, order, axis=1)
-        out[..., 2] = cp.take_along_axis(angles, order, axis=1)
-        out[..., 3] = cp.where(cp.take_along_axis(direct, order, axis=1), 1.0, -1.0)
-    return cp.asnumpy(rows)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -561,8 +460,9 @@ def _match_chunk(
     mirror] (pyxem OrientationMap layout, angle already in degrees).
 
     On the GPU lane (see ``_gpu_lane_allowed``) the chunk goes through pyxem's
-    CUDA matcher; everywhere else, and if the device fails, through pyxem's
-    numba CPU matcher one pattern at a time under ``PYXEM_LOCK``.
+    matcher on torch (``spyde.external.pyxem``), batched; everywhere else, and
+    if the device fails, through pyxem's numba CPU matcher one pattern at a
+    time under ``PYXEM_LOCK``.
 
     When shm_name is set, also writes this block's IPF RGB for the X, Y and
     Z directions into the live (nav_y, nav_x, 9) shared-memory buffer at the
@@ -573,8 +473,12 @@ def _match_chunk(
     if block.size == 0:
         return np.empty((0, 0, n_best, 4), dtype=np.float32)
 
-    from pyxem.utils.indexation_utils import _mixed_matching_lib_to_polar
-    from pyxem.utils._azimuthal_integrations import _slice_radial_integrate
+    from spyde.external.pyxem.torch_template_matching import pyxem_original
+
+    # pyxem's own numba functions, even where spyde.external has bound the
+    # torch stand-ins into pyxem: this is the CPU lane and the GPU's fallback.
+    _mixed_matching_lib_to_polar = pyxem_original("_mixed_matching_lib_to_polar")
+    _slice_radial_integrate = pyxem_original("_slice_radial_integrate")
 
     slices = cache["slices"]
     factors = cache["factors"]
