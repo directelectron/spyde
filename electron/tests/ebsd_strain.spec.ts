@@ -5,8 +5,8 @@
  * What only pixels show: the purple reference rectangle on the navigator, its
  * linked reference window, the purple pattern-center crosses on both patterns,
  * and the εxx map filling in. Each stage screenshots to ebsd_strain_shots/.
- * The fit needs a CUDA GPU with CuPy; without one the caret refuses to open
- * and the spec skips.
+ * The fit needs a CUDA GPU with CuPy; without one the backend refuses it and
+ * the spec skips.
  */
 import { test, expect } from '@playwright/test'
 const {
@@ -41,12 +41,18 @@ test('reference area, pattern-center crosses, and Run making the strain tree', a
   await expect(button, 'the EBSD Strain button never appeared on the pattern window')
     .toBeVisible({ timeout: 30_000 })
   await button.click()
-  const caret = page.getByTestId('ebsd-strain-wizard')
-  const opened = await caret.isVisible({ timeout: 10_000 }).catch(() => false)
-  test.skip(!opened, 'the caret did not open (no CUDA GPU with CuPy here?)')
+  await expect(page.getByTestId('ebsd-strain-wizard')).toBeVisible({ timeout: 10_000 })
 
-  // The reference rectangle opens a third window: the area's mean pattern.
-  await waitForSubwindowCount(page, 3, 30_000)
+  // The caret opens before the backend answers, so it is no sign of a GPU: the
+  // backend's refusal in the status bar is. Otherwise the reference rectangle
+  // opens a third window, the area's mean pattern.
+  const refusal = page.getByTestId('status-text').filter({ hasText: 'needs a CUDA GPU' })
+  const outcome = await Promise.race([
+    waitForSubwindowCount(page, 3, 30_000).then(() => 'reference', () => 'timeout'),
+    refusal.waitFor({ timeout: 30_000 }).then(() => 'refused', () => 'timeout'),
+  ])
+  test.skip(outcome === 'refused', 'the backend refused EBSD Strain: no CUDA GPU with CuPy here')
+  expect(outcome, 'the reference window never opened').toBe('reference')
   await page.waitForTimeout(1500)
   await page.screenshot({ path: `${SHOTS}/02-caret-open-reference-and-crosses.png` })
 
