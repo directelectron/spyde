@@ -359,13 +359,15 @@ class Session(
             except Exception as e:
                 log.debug("console binding refresh failed: %s", e)
 
-    # Signal types offered in the sidebar dropdown (HyperSpy/pyxem). "" = the
-    # generic BaseSignal/Signal2D with no specialised type.
+    # Signal types offered in the sidebar dropdown (HyperSpy, pyxem, exspy,
+    # kikuchipy). "" = the generic BaseSignal/Signal2D with no specialised type.
+    # EBSD is kikuchipy's: EBSD Indexing and EBSD Strain are gated on it.
     _SIGNAL_TYPES = (
         "",
         "electron_diffraction",
         "diffraction",
         "electron_microscope",
+        "EBSD",
         "EELS",
         "EDS_TEM",
         "EDS_SEM",
