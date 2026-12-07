@@ -87,11 +87,8 @@ def _counts_radius(frame: np.ndarray, spot_radius: Optional[float]) -> float:
     """Radius (px) of the aperture a disk's counts are read in for its sigma: the
     user's Spot size, else the same autocorrelation disk-size estimate the network
     scales by. The batch reads it once per block (first frame), as it does the scale."""
-    if spot_radius:
-        return float(spot_radius)
-    from spyde.models.preprocess import estimate_disk_diameter
-    d = estimate_disk_diameter(np.asarray(frame, np.float32))
-    return float(np.clip(0.5 * d, 2.0, 64.0)) if np.isfinite(d) else _INTENSITY_RADIUS
+    from spyde.models.preprocess import spot_radius_px
+    return spot_radius_px(frame, spot_radius, _INTENSITY_RADIUS)
 
 
 def _disk_counts(frame: np.ndarray, pos: np.ndarray, radius: float):
@@ -121,7 +118,7 @@ def _neural_peaks(frame: np.ndarray, pred: np.ndarray, counts_radius: float,
     """The model's ``(N, 4) [y, x, score, width]`` -> the stored peak record
     ``(N, PEAK_COLS) [y, x, intensity, confidence, sigma]``. One function for the
     batch and the single-frame preview, so both give identical columns.
-    ``refined_sigma`` is the centre steps' own uncertainty (NaN for a disk they
+    ``refined_sigma`` is the center steps' own uncertainty (NaN for a disk they
     left where it was); when they ran it is the sigma column, else the
     counting-noise limit is. The two are never mixed in one frame: the
     counting-noise limit is tens of times smaller, so a disk the steps declined
@@ -143,7 +140,7 @@ def _neural_peaks(frame: np.ndarray, pred: np.ndarray, counts_radius: float,
 
 def _refined(frames, preds, spot_radius, refine=False, friedel=False, device=None,
              device_frames=None):
-    """Run the centre steps over a chunk's beam-stop-filtered ``(N, 4)``
+    """Run the center steps over a chunk's beam-stop-filtered ``(N, 4)``
     predictions, one batch per step for the whole chunk: the refine step, then,
     when ``friedel`` is set, the Friedel-partner step on the refined centres.
     Returns the predictions with refined ``[y, x]`` and, per frame, the
@@ -151,28 +148,12 @@ def _refined(frames, preds, spot_radius, refine=False, friedel=False, device=Non
     With ``refine`` off the predictions come back as they went in.
     ``device_frames`` is ``frames`` already on ``device`` (see
     ``refine_centres``); both steps cut their windows from it."""
-    from spyde.models.centre_refine import (CENTRE_MODEL, FRIEDEL_MODEL,
-                                            load_step, refine_centres)
+    from spyde.models.centre_refine import run_steps, step_ids
 
     if not refine:
         return preds, [None] * len(preds)
-    positions = [p[:, :2] for p in preds]
-    sigmas = None
-    model_ids = [CENTRE_MODEL] + ([FRIEDEL_MODEL] if friedel else [])
-    for model_id in model_ids:
-        refiner = load_step(model_id, device)
-        if refiner is None:
-            continue
-        stepped, step_sigmas = refine_centres(frames, positions, spot_radius, refiner,
-                                              device_frames=device_frames)
-        if step_sigmas is not None:
-            if sigmas is None:
-                sigmas = step_sigmas
-            else:
-                # A disk this step kept (NaN) keeps the earlier step's uncertainty.
-                sigmas = [np.where(np.isnan(current), previous, current)
-                          for previous, current in zip(sigmas, step_sigmas)]
-        positions = stepped
+    positions, sigmas = run_steps(frames, [p[:, :2] for p in preds], spot_radius,
+                                  step_ids(refine, friedel), device, device_frames)
     if sigmas is None:
         sigmas = [None] * len(preds)
     refined = []
@@ -189,7 +170,7 @@ def _kept_apart(pred: np.ndarray, sigma, min_distance: float):
     stays.
 
     The detector spaces its detections by *min_distance* before their centres
-    are placed, and both the sub-pixel placement and the centre steps then
+    are placed, and both the sub-pixel placement and the center steps then
     move them. Two detections of one disk end up on its centre together, and
     the disk is counted twice or three times (measured on si_grains at a
     background scale of 4 px: 616 pairs under 1 px apart in 788 vectors)."""
@@ -233,7 +214,7 @@ def _find_vectors_single_frame_neural(
                                        # None → auto (12, size-scaled for big disks).
     spot_radius: Optional[float] = None,   # user Spot-size (px radius) override for
                                            # the canonical rescale; None → auto.
-    refine_centres: bool = False,          # the centre steps; see _refined
+    refine_centres: bool = False,          # the center steps; see _refined
     friedel_partner: bool = False,
 ):
     """Neural detector for one diffraction pattern.
@@ -462,7 +443,7 @@ def _neural_block(b4d, threshold, min_dist, subpixel, beamstop_mask, model_id,
 
             from spyde.models.device_frames import leased_frame_buffers
             device_frames = None
-            # The detector and both centre steps read the chunk from one upload,
+            # The detector and both center steps read the chunk from one upload,
             # into buffers this worker reuses for its next chunk.
             with leased_frame_buffers() as buffers:
                 with (mps_lock or contextlib.nullcontext()):
