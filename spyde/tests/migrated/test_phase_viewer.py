@@ -47,6 +47,7 @@ def messages(monkeypatch):
     sent = []
     monkeypatch.setattr(pv, "emit", sent.append)
     monkeypatch.setattr(pv, "emit_status", lambda text: None)
+    monkeypatch.setattr(pv, "emit_progress", lambda done, total, label="": None)
     monkeypatch.setattr(pv, "emit_error", lambda text: sent.append(("error", text)))
     monkeypatch.setattr(pv, "SPHERE_TEXTURE", (32, 64))
     return sent
@@ -244,7 +245,7 @@ class TestViewer:
         comp.write_phases(tree, [AG])
         viewer = _open(monkeypatch, tree)
         assert viewer.setup.microscope == "TEM" and viewer.show_spots
-        pixels, _ = viewer.spots()
+        pixels, _, _ = viewer.spots()
         assert len(pixels) > 5
         setup = [m for m in messages if m.get("type") == "phase_setup"][-1]
         assert setup["spots_apply"] and not setup["full"]["applies"]
@@ -402,3 +403,167 @@ class TestPatternCentreSearch:
                  "detector_tilt": 0.0, "azimuthal": 0.0, "twist": 0.0}
         found = calibrate.search_pattern_centre(np.zeros((9, 8, 8), np.float32), master, setup, None)
         assert found.pc == (0.5, 0.3, 0.6) and found.fit == 0.4 and len(fits) == 2
+
+
+def _tem_tree():
+    tree = _Tree(hs.signals.Signal2D(np.zeros((2, 2, 64, 64), np.float32)))
+    comp.write_phases(tree, [AG])
+    return tree
+
+
+class _Event:
+    def __init__(self, rotation):
+        self.rotation = list(np.ravel(rotation))
+
+
+class TestOpensAtOnceAndFillsIn:
+    def test_the_sphere_fills_in_coarsest_first(self, monkeypatch, messages):
+        monkeypatch.setattr(pv, "SPHERE_TEXTURE", (256, 512))
+        textures = []
+        original = pv._grey_rgb
+        monkeypatch.setattr(pv, "_grey_rgb",
+                            lambda image: textures.append(image.shape) or original(image))
+        viewer = _open(monkeypatch, _sem_tree())
+        assert textures == [(64, 128), (128, 256), (256, 512)]
+        fills = [(m["fill"]["done"], m["fill"]["total"]) for m in messages
+                 if isinstance(m, dict) and m.get("type") == "phase_setup"]
+        assert fills[0] == (1, 3) and fills[-1] == (3, 3)
+        assert [done for done, _ in fills] == sorted(done for done, _ in fills)
+        assert viewer.fill_state == "complete"
+        np.testing.assert_allclose(viewer.texture(), band_sphere(viewer.reflectors(), (256, 512)))
+
+    def test_the_figure_is_sent_before_the_sphere_is_finished(self, monkeypatch, messages):
+        monkeypatch.setattr(pv, "SPHERE_TEXTURE", (256, 512))
+        order = []
+        monkeypatch.setattr(pv, "emit", lambda m: order.append(
+            ("figure", None) if m.get("type") == "figure" else
+            ("setup", m["fill"]["done"]) if m.get("type") == "phase_setup" else None))
+        _open(monkeypatch, _sem_tree())
+        assert order.index(("figure", None)) < order.index(("setup", 3))
+
+    def test_a_viewer_closed_while_filling_stops(self, monkeypatch, messages):
+        monkeypatch.setattr(pv, "SPHERE_TEXTURE", (256, 512))
+        queued = []
+        monkeypatch.setattr(pv, "run_on_worker",
+                            lambda session, work, *, name, on_done=None, on_error=None:
+                            queued.append((name, work, on_done)))
+        tree = _sem_tree()
+        monkeypatch.setattr(comp, "_src_plot_tree", lambda session, plot: (None, tree))
+        pv.show_phase(_Session(), None, {"phase": "ag"})
+        name, work, on_done = queued.pop(0)
+        on_done(work())                      # the coarse sphere: the pop-out opens
+        viewer = tree._phase_viewers["ag"]
+        assert viewer.fill_done == 1
+        viewer.close()
+        name, work, on_done = queued.pop(0)
+        on_done(work())
+        assert viewer.fill_done == 1 and not queued
+
+
+class TestDragging:
+    def test_a_drag_simulates_one_detector_at_a_time(self, monkeypatch, messages):
+        """Pointer moves faster than the detector can be simulated only ever
+        leave one more simulation to run — at the latest orientation."""
+        viewer = _open(monkeypatch, _tem_tree())
+        queued = []
+        monkeypatch.setattr(pv, "run_on_worker",
+                            lambda session, work, *, name, on_done=None, on_error=None:
+                            queued.append((work, on_done)))
+        turns = [euler_to_matrix(0.1 * step, 0.2, 0.3).T for step in range(10)]
+        for turn in turns:
+            viewer.sphere._set_rotation_from_js(list(turn.ravel()))
+            viewer._on_turn(_Event(turn), viewer.sphere)
+        assert len(queued) == 1
+        work, on_done = queued.pop()
+        on_done(work())
+        assert len(queued) == 1               # the crystal moved meanwhile: once more
+        work, on_done = queued.pop()
+        on_done(work())
+        assert not queued
+        np.testing.assert_allclose(viewer.detector.data, viewer.pattern(), rtol=1e-6)
+
+    def test_a_turn_sends_the_detector_once(self, monkeypatch, messages):
+        """Pattern, spots, labels and title go in one push of the pane."""
+        viewer = _open(monkeypatch, _tem_tree())
+        sent = []
+        panel = f"panel_{viewer.detector._id}_json"
+        viewer.figure.observe(lambda change: sent.append(change["name"]), names=[panel])
+        turn = euler_to_matrix(0.3, 0.4, 0.5).T
+        viewer.sphere._set_rotation_from_js(list(turn.ravel()))
+        viewer._on_turn(_Event(turn), viewer.sphere)
+        assert sent == [panel]
+
+    def test_bands_out_of_view_are_left_out_exactly(self, monkeypatch, messages):
+        from de_ebsd.pipeline.ebsd.bands import band_intensity
+
+        viewer = _open(monkeypatch, _tem_tree())
+        for euler in [(0.0, 0.0, 0.0), (0.4, 0.9, 1.3), (2.0, 0.3, 0.1)]:
+            viewer.rotation = euler_to_matrix(*euler).T
+            crystal_rays = viewer.view.rays @ viewer.displayed()
+            near = pv.bands_near(viewer.reflectors(), crystal_rays)
+            assert len(near.normals) < len(viewer.reflectors().normals)
+            np.testing.assert_allclose(
+                viewer.pattern().ravel(),
+                band_intensity(crystal_rays, viewer.reflectors()), rtol=1e-6, atol=1e-9)
+
+
+class TestSpotLabels:
+    def test_a_tem_pattern_labels_its_strongest_spots(self, monkeypatch, messages):
+        viewer = _open(monkeypatch, _tem_tree())
+        texts = viewer._label_markers._data["texts"]
+        assert 4 <= len(texts) <= 12
+        assert set(texts) <= {"200", "2\u030500", "020", "02\u03050", "220", "2\u03052\u03050",
+                              "22\u03050", "2\u030520", "400", "4\u030500", "040", "04\u03050",
+                              "420", "240", "4\u030520", "42\u03050", "2\u030540", "24\u03050",
+                              "4\u03052\u03050", "2\u03054\u03050"}
+        setup = [m for m in messages if isinstance(m, dict) and m.get("type") == "phase_setup"][-1]
+        assert setup["labels"] is True
+
+    def test_labels_turn_with_the_spots(self, monkeypatch, messages):
+        viewer = _open(monkeypatch, _tem_tree())
+        before = list(viewer._label_markers._data["texts"])
+        turn = euler_to_matrix(0.0, np.radians(45.0), 0.0).T      # towards [011]
+        viewer.sphere._set_rotation_from_js(list((viewer.view.to_sample.T @ turn).ravel()))
+        viewer._on_turn(_Event(viewer.sphere.rotation), viewer.sphere)
+        after = viewer._label_markers._data["texts"]
+        assert after and after != before
+        pixels, weights, _ = viewer.spots()
+        radii = pv.spot_radii(weights)
+        offsets = np.asarray(viewer._label_markers._data["offsets"])
+        # Every label sits just above a spot of the current pattern.
+        above = pixels - np.c_[np.zeros(len(radii)), radii + 1.0]
+        for offset in offsets:
+            assert np.min(np.hypot(*(above - offset).T)) < 1e-9
+
+    def test_the_labels_toggle(self, monkeypatch, messages):
+        viewer = _open(monkeypatch, _tem_tree())
+        pv.phase_setup_set(_Session(), None, {"phase": "ag", "labels": False})
+        assert viewer._label_markers._data["texts"] == []
+        setup = [m for m in messages if isinstance(m, dict) and m.get("type") == "phase_setup"][-1]
+        assert setup["labels"] is False
+        pv.phase_setup_set(_Session(), None, {"phase": "ag", "labels": True})
+        assert len(viewer._label_markers._data["texts"]) >= 4
+
+    def test_faint_spots_are_not_labelled(self, monkeypatch, messages):
+        """Off a zone axis most excited spots are faint; only those within
+        the label rule's fraction of the strongest are labelled."""
+        from spyde.actions.diffraction_spots import LABEL_MIN_FRACTION, miller_label
+
+        viewer = _open(monkeypatch, _tem_tree())
+        viewer.rotation = euler_to_matrix(0.0, 0.5, 0.0).T
+        frame = viewer.detector_frame()
+        _, weights, hkl = viewer.spots()
+        floor = LABEL_MIN_FRACTION * weights[1:].max()
+        labelled = set(frame.label_texts)
+        faint = {miller_label(index) for index, weight in zip(hkl[1:], weights[1:])
+                 if weight < floor}
+        assert faint and not labelled & faint
+
+    def test_hiding_the_spots_hides_their_labels(self, monkeypatch, messages):
+        viewer = _open(monkeypatch, _tem_tree())
+        pv.phase_setup_set(_Session(), None, {"phase": "ag", "spots": False})
+        assert viewer._label_markers._data["texts"] == []
+
+    def test_an_sem_pattern_has_no_labels(self, monkeypatch, messages):
+        viewer = _open(monkeypatch, _sem_tree())
+        assert viewer._label_markers is None

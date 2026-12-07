@@ -14,7 +14,8 @@ The three panes share one crystal orientation:
   (a ``"world"`` patch), so it stays put while a drag turns the crystal;
 * **unit cell** — the atoms and edges of the cell, turning with it;
 * **detector** — what the screen records at that orientation, with the
-  kinematic spots on it on a TEM.
+  kinematic spots on it on a TEM, the strongest labelled with their indices
+  (:mod:`spyde.actions.diffraction_spots`).
 
 The 3-D panes are drawn in the DETECTOR frame, looking straight at the
 screen with its own "up", so the front of the sphere reads like the screen
@@ -22,7 +23,16 @@ does whatever the detector's angles are; the crystal's orientation is kept
 in the sample frame and carried into the detector frame for display.
 
 Dragging either 3-D pane turns the crystal in both and repaints the
-detector. The master pattern is either the kinematic bands
+detector. The panes turn in the renderer at its own frame rate; the detector
+is simulated off the main thread and latest-wins
+(:meth:`PhaseViewer.request_paint`), so however fast the pointer moves, the
+detector is never more than one simulation behind it.
+
+The pop-out opens on a coarse band sphere and fills in finer ones
+(:func:`sphere_levels`), so the panes can be turned well before the
+full-resolution sphere is simulated.
+
+The master pattern is either the kinematic bands
 (:func:`de_ebsd.pipeline.ebsd.bands.band_intensity`, the profile the EBSD wizard's
 dictionary uses) or a full dynamical simulation from de_ebsd when it is
 installed; both are sampled at the same directions, so switching changes
@@ -38,11 +48,15 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+from dataclasses import dataclass
 
 import numpy as np
 
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_error, emit_progress, emit_status
 from spyde.actions.composition import _sample, phase_label
+from spyde.actions.diffraction_spots import (
+    choose_labels, indexed_reflections, indexed_spots, miller_label,
+)
 from spyde.actions.lifecycle import run_on_worker
 from spyde.drawing.selectors.base_selector import event_handler_fn
 
@@ -52,6 +66,14 @@ log = logging.getLogger(__name__)
 #: on. The image carries the detail, so the mesh can stay coarse.
 SPHERE_TEXTURE = (512, 1024)
 SPHERE_MESH = (49, 97)
+#: The rows of the coarsest band sphere, the one the pop-out opens on. Each
+#: finer level doubles both sides up to :data:`SPHERE_TEXTURE`, so the first
+#: costs a sixty-fourth of the last.
+SPHERE_FIRST_ROWS = 64
+#: A band adds nothing visible further than this many half-widths from its
+#: centre (exp(−½·7²) ≈ 2·10⁻¹¹), so one that never comes this close to the
+#: detector is left out of the detector's sum.
+BAND_REACH = 7.0
 #: The detector preview's longer side, in pixels. A drag repaints it every
 #: frame, so it is sized for speed, not for the detector's full resolution.
 PREVIEW_PIXELS = 160
@@ -67,6 +89,7 @@ CAMERA = dict(azimuth=0.0, elevation=90.0)
 
 DETECTOR_COLOUR = "#f38ba8"
 SPOT_COLOUR = "#f9e2af"
+LABEL_OUTLINE = "#11111b"
 
 
 def full_simulation_available() -> bool:
@@ -90,12 +113,77 @@ def preview_shape(signal, microscope: str) -> tuple[int, int]:
     return max(8, round(rows * scale)), max(8, round(cols * scale))
 
 
+def sphere_levels() -> list[tuple[int, int]]:
+    """The band sphere's resolutions, coarsest first, ending at
+    :data:`SPHERE_TEXTURE`."""
+    rows, cols = SPHERE_TEXTURE
+    levels = [(rows, cols)]
+    while rows // 2 >= SPHERE_FIRST_ROWS:
+        rows, cols = rows // 2, cols // 2
+        levels.insert(0, (rows, cols))
+    return levels
+
+
+def bands_near(reflectors, rays: np.ndarray):
+    """The reflectors whose bands can reach any of the unit *rays*.
+
+    The rays lie in a cone about their mean direction. A band is centred on
+    the great circle normal to its plane normal, so it misses the cone when
+    that circle is further from the axis than the cone's half-angle plus
+    :data:`BAND_REACH` half-widths. A TEM detector sees a few degrees of the
+    sphere and keeps a handful of bands; an EBSD screen keeps most.
+    """
+    from de_ebsd.pipeline.ebsd.bands import Reflectors
+
+    axis = rays.mean(axis=0)
+    axis /= np.linalg.norm(axis)
+    half_angle = float(np.arccos(np.clip((rays @ axis).min(), -1.0, 1.0)))
+    from_circle = np.abs(np.arcsin(np.clip(reflectors.normals @ axis, -1.0, 1.0)))
+    nearest = np.sin(np.clip(from_circle - half_angle, 0.0, None))
+    keep = nearest <= BAND_REACH * reflectors.widths
+    if keep.all():
+        return reflectors
+    return Reflectors(reflectors.normals[keep], reflectors.weights[keep],
+                      reflectors.widths[keep])
+
+
+def spot_radii(weights: np.ndarray) -> np.ndarray:
+    """A spot's drawn radius in screen pixels: its area grows with its weight."""
+    return 1.0 + 3.0 * np.sqrt(weights)
+
+
 def _grey_rgb(image: np.ndarray) -> np.ndarray:
     """A float image as an 8-bit grey RGB texture, stretched over its 1–99.5 %
     range so a few very bright zone axes do not wash the bands out."""
     low, high = np.percentile(image, [1.0, 99.5])
     grey = np.clip((image - low) / max(high - low, 1e-12), 0, 1)
     return np.repeat((grey * 255).astype(np.uint8)[..., None], 3, axis=-1)
+
+
+@dataclass(frozen=True)
+class DetectorView:
+    """Where the detector sits, replaced whole when the set-up changes so a
+    simulation running off the main thread never sees half of an edit."""
+
+    shape: tuple[int, int]
+    rays: np.ndarray             # (rows·cols, 3) unit rays, detector frame
+    to_sample: np.ndarray        # detector → sample rotation
+    corners: np.ndarray          # (4, 3) corner rays, for the sphere's footprint
+    extent: tuple                # the screen's gnomonic extent, for the spots
+    number: int                  # counts set-up changes
+
+
+@dataclass
+class DetectorFrame:
+    """One repaint of the detector pane."""
+
+    pattern: np.ndarray
+    spot_pixels: np.ndarray
+    spot_radii: np.ndarray
+    label_offsets: np.ndarray
+    label_texts: list
+    title: str
+    view: int                    # the DetectorView.number it was made for
 
 
 class PhaseViewer:
@@ -106,8 +194,6 @@ class PhaseViewer:
     """
 
     def __init__(self, session, tree, phase: dict, structure, setup):
-        from de_ebsd.pipeline.ebsd.spots import reflections_from_phase
-
         self.session = session
         self.tree = tree
         self.phase = phase
@@ -119,14 +205,21 @@ class PhaseViewer:
         self.solve_state = "none"               # solving | done | error
         self.solve_note = ""
         self.show_spots = setup.microscope == "TEM"
+        self.show_labels = True
         self.rotation = np.eye(3)               # crystal → sample
         self._textures: dict = {}               # ("bands", kV) | ("full", key) → image
         self._reflectors: dict = {}             # kV → Reflectors
         self._full_patterns: dict = {}          # (kV, tilt) → de_ebsd MasterPattern
-        self._spot_reflections = reflections_from_phase(structure)
-        self._generation = 0
+        self._spot_reflections = indexed_reflections(structure)
+        self.fill_done = self.fill_total = 0    # band-sphere levels painted / to paint
+        self._fill_generation = 0
+        self._painting = False                  # a detector simulation is running
+        self._paint_again = False               # ...and the crystal moved since
+        self._spot_markers = None
+        self._label_markers = None
         self._closed = False
         self._registered = None
+        self.view = None
         self._geometry()
 
     # ── compute ──────────────────────────────────────────────────────────────
@@ -134,13 +227,26 @@ class PhaseViewer:
     def voltage(self) -> float:
         return float(self.setup["beam_energy"])
 
-    def reflectors(self):
+    @property
+    def shape(self) -> tuple[int, int]:
+        return self.view.shape
+
+    @property
+    def _to_sample(self) -> np.ndarray:
+        return self.view.to_sample
+
+    @property
+    def fill_state(self) -> str:
+        return "complete" if self.fill_done >= self.fill_total else "filling"
+
+    def reflectors(self, voltage: float | None = None):
         from de_ebsd.pipeline.ebsd.bands import reflectors_from_phase
 
-        if self.voltage not in self._reflectors:
-            self._reflectors[self.voltage] = reflectors_from_phase(
-                self.structure, voltage_kv=self.voltage)
-        return self._reflectors[self.voltage]
+        voltage = self.voltage if voltage is None else voltage
+        if voltage not in self._reflectors:
+            self._reflectors[voltage] = reflectors_from_phase(
+                self.structure, voltage_kv=voltage)
+        return self._reflectors[voltage]
 
     def _full_key(self):
         return (self.voltage, float(self.setup.values.get("sample_tilt", 70.0)))
@@ -150,46 +256,51 @@ class PhaseViewer:
             return ("full",) + self._full_key()
         return ("bands", self.voltage)
 
-    def texture(self) -> np.ndarray:
-        """The master-pattern image for the current mode and voltage.
+    def sphere_image(self, shape, key=None) -> np.ndarray:
+        """The master pattern over every direction, as a *shape* longitude ×
+        latitude image, for *key* (default: the current mode and voltage).
 
-        Slow (~1 s for the bands, longer for a full simulation), so callers
-        on the main thread go through :meth:`_refresh_texture`.
+        Slow at full size (~2 s for the bands), so callers on the main thread
+        go through :meth:`_fill_sphere`.
         """
         from de_ebsd.pipeline.ebsd.bands import band_sphere, sphere_directions
 
+        key = self._texture_key() if key is None else key
+        if key[0] == "full":
+            import torch
+            directions = torch.as_tensor(sphere_directions(*shape), dtype=torch.float32)
+            return self._full_patterns[key[1:]].sample(directions).cpu().numpy()
+        return band_sphere(self.reflectors(key[1]), tuple(shape))
+
+    def texture(self) -> np.ndarray:
+        """The full-resolution master-pattern image for the current mode and voltage."""
         key = self._texture_key()
         if key not in self._textures:
-            if key[0] == "full":
-                import torch
-                pattern = self._full_patterns[self._full_key()]
-                directions = torch.as_tensor(sphere_directions(*SPHERE_TEXTURE),
-                                             dtype=torch.float32)
-                image = pattern.sample(directions).cpu().numpy()
-            else:
-                image = band_sphere(self.reflectors(), SPHERE_TEXTURE)
-            self._textures[key] = image
+            self._textures[key] = self.sphere_image(SPHERE_TEXTURE, key)
         return self._textures[key]
 
     def _geometry(self) -> None:
         from de_ebsd.pipeline.ebsd.microscope import detector_rays, detector_to_sample
 
-        self.shape = preview_shape(self.tree.root, self.setup.microscope)
-        rays = detector_rays(self.setup, self.shape)
-        self._to_sample = detector_to_sample(self.setup)
-        self._rays = rays.reshape(-1, 3)
-        self._corners = np.array([rays[0, 0], rays[0, -1], rays[-1, -1], rays[-1, 0]])
+        shape = preview_shape(self.tree.root, self.setup.microscope)
+        rays = detector_rays(self.setup, shape)
         # The screen's gnomonic extent, for placing spots in pixels.
         gnomonic = rays[..., :2] / rays[..., 2:]
-        self._extent = (float(gnomonic[0, 0, 0]), float(gnomonic[0, -1, 0]),
-                        float(gnomonic[-1, 0, 1]), float(gnomonic[0, 0, 1]))
+        self.view = DetectorView(
+            shape=shape, rays=rays.reshape(-1, 3),
+            to_sample=detector_to_sample(self.setup),
+            corners=np.array([rays[0, 0], rays[0, -1], rays[-1, -1], rays[-1, 0]]),
+            extent=(float(gnomonic[0, 0, 0]), float(gnomonic[0, -1, 0]),
+                    float(gnomonic[-1, 0, 1]), float(gnomonic[0, 0, 1])),
+            number=0 if self.view is None else self.view.number + 1)
 
-    def displayed(self) -> np.ndarray:
+    def displayed(self, rotation=None, view=None) -> np.ndarray:
         """The crystal's rotation in the detector frame the panes are drawn in."""
-        return self._to_sample.T @ self.rotation
+        rotation = self.rotation if rotation is None else rotation
+        return (view or self.view).to_sample.T @ rotation
 
-    def pattern(self) -> np.ndarray:
-        """What the detector records at the current orientation.
+    def pattern(self, rotation=None, view=None) -> np.ndarray:
+        """What the detector records at *rotation* (default: the current one).
 
         :meth:`displayed` carries crystal directions into the detector frame,
         so a ray ``r`` came from crystal direction ``displayedᵀ r`` — as rows,
@@ -197,33 +308,60 @@ class PhaseViewer:
         """
         from de_ebsd.pipeline.ebsd.bands import band_intensity
 
-        crystal_rays = self._rays @ self.displayed()
-        if self.master == "full" and self._full_key() in self._full_patterns:
+        view = view or self.view
+        crystal_rays = view.rays @ self.displayed(rotation, view)
+        full_key = self._full_key()
+        if self.master == "full" and full_key in self._full_patterns:
             import torch
-            image = self._full_patterns[self._full_key()].sample(
+            image = self._full_patterns[full_key].sample(
                 torch.as_tensor(crystal_rays, dtype=torch.float32)).cpu().numpy()
         else:
-            image = band_intensity(crystal_rays, self.reflectors())
-        return np.asarray(image, np.float32).reshape(self.shape)
+            image = band_intensity(crystal_rays, bands_near(self.reflectors(), crystal_rays))
+        return np.asarray(image, np.float32).reshape(view.shape)
 
-    def spots(self):
-        """``(pixels, radii)`` of the kinematic spots, or empty arrays."""
+    def spots(self, rotation=None, view=None):
+        """``(pixels, weights, hkl)`` of the kinematic spots, or empty arrays;
+        the direct beam is first."""
         from de_ebsd.pipeline.ebsd.bands import wavelength
-        from de_ebsd.pipeline.ebsd.spots import spot_pixels
 
         if not (self.show_spots and self.setup.microscope == "TEM"):
-            return np.empty((0, 2)), np.empty(0)
-        pixels, weights = spot_pixels(
-            self._spot_reflections, self.rotation, self._to_sample,
-            wavelength(self.voltage), self._extent, self.shape)
-        return pixels, 1.0 + 3.0 * np.sqrt(weights)
+            return np.empty((0, 2)), np.empty(0), np.empty((0, 3), int)
+        view = view or self.view
+        return indexed_spots(
+            self._spot_reflections, self.rotation if rotation is None else rotation,
+            view.to_sample, wavelength(self.voltage), view.extent, view.shape)
+
+    def detector_frame(self, rotation=None, view=None) -> DetectorFrame:
+        """Everything the detector pane shows at *rotation*: the pattern, the
+        spots and their labels, and the Euler angles. Pure computation, so it
+        runs off the main thread."""
+        from de_ebsd.pipeline.ebsd.bands import matrix_to_euler
+
+        rotation = self.rotation if rotation is None else rotation
+        view = view or self.view
+        pixels, weights, hkl = self.spots(rotation, view)
+        radii = spot_radii(weights)
+        labelled = (choose_labels(pixels, weights)
+                    if self.show_labels else np.empty(0, int))
+        euler = np.degrees(matrix_to_euler(rotation.T))
+        return DetectorFrame(
+            pattern=self.pattern(rotation, view),
+            spot_pixels=pixels, spot_radii=radii,
+            # Just above each spot, clear of its disc.
+            label_offsets=(pixels[labelled] - np.c_[np.zeros(len(labelled)),
+                                                    radii[labelled] + 1.0]),
+            label_texts=[miller_label(hkl[i], self._spot_reflections.hexagonal)
+                         for i in labelled],
+            title="φ1 {:.0f}°  Φ {:.0f}°  φ2 {:.0f}°".format(*euler),
+            view=view.number)
 
     # ── figure ───────────────────────────────────────────────────────────────
-    def build_figure(self, texture: np.ndarray) -> None:
+    def build_figure(self, texture: np.ndarray, frame: DetectorFrame | None = None) -> None:
         import anyplotlib as apl
         from de_ebsd.pipeline.ebsd.bands import sphere_directions
         from de_ebsd.pipeline.ebsd.unit_cell import ELEMENT_COLOURS, unit_cell
 
+        frame = frame or self.detector_frame()
         self.figure, (sphere_axes, cell_axes, detector_axes) = apl.subplots(
             1, 3, figsize=FIGURE_SIZE)
 
@@ -237,7 +375,7 @@ class PhaseViewer:
         self.sphere.set_drag_mode("rotate")
         self.sphere.set_rotation(self.displayed())
         self._footprint = self.sphere.add_patch(
-            self._corners, frame="world", facecolor=DETECTOR_COLOUR, alpha=0.12,
+            self.view.corners, frame="world", facecolor=DETECTOR_COLOUR, alpha=0.12,
             linewidth=2, name="detector")
 
         positions, elements, edges = unit_cell(self.structure)
@@ -257,10 +395,9 @@ class PhaseViewer:
                                 edgecolor="#a6adc8", alpha=0, linewidth=1,
                                 name=f"edge{number}")
 
-        self.detector = detector_axes.imshow(self.pattern(), cmap="gray")
+        self.detector = detector_axes.imshow(frame.pattern, cmap="gray")
         self.detector.set_axis_off()
-        self._spot_markers = None
-        self._paint_detector()
+        self._apply_detector(frame)
 
         # Held on self: the callback registry may keep only a weak reference.
         self._handlers = {
@@ -270,21 +407,65 @@ class PhaseViewer:
         self.sphere.add_event_handler(self._handlers["sphere"], "pointer_move", "pointer_up")
         self.cell.add_event_handler(self._handlers["cell"], "pointer_move", "pointer_up")
 
-    def _paint_detector(self) -> None:
-        from de_ebsd.pipeline.ebsd.bands import matrix_to_euler
+    def _apply_detector(self, frame: DetectorFrame) -> None:
+        """Show *frame*: one push for the pane, however much of it changed."""
+        with self.figure.batch():
+            self.detector.set_data(frame.pattern)
+            pixels, radii = frame.spot_pixels, frame.spot_radii
+            if self._spot_markers is None and len(pixels):
+                self._spot_markers = self.detector.add_circles(
+                    pixels, name="spots", radius=radii, facecolors=SPOT_COLOUR,
+                    edgecolors=SPOT_COLOUR, alpha=0.8, linewidths=0.5,
+                    size_units="px")
+            elif self._spot_markers is not None:
+                self._spot_markers.set(offsets=pixels if len(pixels) else np.empty((0, 2)),
+                                       radius=radii if len(radii) else 1.0)
+            if self._label_markers is None and frame.label_texts:
+                self._label_markers = self.detector.add_texts(
+                    frame.label_offsets, frame.label_texts, name="spot labels",
+                    color=SPOT_COLOUR, fontsize=10, outline_color=LABEL_OUTLINE,
+                    outline_width=3.0, horizontalalignment="center",
+                    verticalalignment="bottom")
+            elif self._label_markers is not None:
+                self._label_markers.set(
+                    offsets=frame.label_offsets if frame.label_texts else np.empty((0, 2)),
+                    texts=frame.label_texts)
+            self.detector.set_title(frame.title)
 
-        self.detector.set_data(self.pattern())
-        pixels, radii = self.spots()
-        if self._spot_markers is None and len(pixels):
-            self._spot_markers = self.detector.add_circles(
-                pixels, name="spots", radius=radii, facecolors=SPOT_COLOUR,
-                edgecolors=SPOT_COLOUR, alpha=0.8, linewidths=0.5,
-                size_units="px")
-        elif self._spot_markers is not None:
-            self._spot_markers.set(offsets=pixels if len(pixels) else np.empty((0, 2)),
-                                   radius=radii if len(radii) else 1.0)
-        euler = np.degrees(matrix_to_euler(self.rotation.T))
-        self.detector.set_title("φ1 {:.0f}°  Φ {:.0f}°  φ2 {:.0f}°".format(*euler))
+    def request_paint(self) -> None:
+        """Repaint the detector at the crystal's current orientation.
+
+        The simulation runs off the main thread. While one is running, further
+        requests only mark that the crystal moved; when it lands, one more
+        runs at wherever the crystal is by then. A fast drag therefore costs
+        one simulation at a time and ends on the orientation it was released
+        at, instead of queueing one simulation per pointer move.
+        """
+        if self._closed:
+            return
+        if self._painting:
+            self._paint_again = True
+            return
+        self._painting, self._paint_again = True, False
+        rotation, view = self.rotation.copy(), self.view
+
+        def painted(frame):
+            self._painting = False
+            if self._closed:
+                return
+            if frame.view == self.view.number:
+                self._apply_detector(frame)
+            else:
+                self._paint_again = True        # the detector moved meanwhile
+            if self._paint_again:
+                self.request_paint()
+
+        def failed(error):
+            self._painting = False
+            log.debug("repainting the detector failed: %s", error)
+
+        run_on_worker(self.session, lambda: self.detector_frame(rotation, view),
+                      name="phase-viewer-detector", on_done=painted, on_error=failed)
 
     def _on_turn(self, event, source) -> None:
         if self._closed or getattr(event, "rotation", None) is None:
@@ -293,9 +474,9 @@ class PhaseViewer:
         other = self.cell if source is self.sphere else self.sphere
         try:
             other.set_rotation(source.rotation)
-            self._paint_detector()
         except Exception as e:
-            log.debug("repainting after a turn failed: %s", e)
+            log.debug("turning the other pane failed: %s", e)
+        self.request_paint()
 
     def _apply_geometry(self) -> None:
         """Redraw after a set-up change. The crystal stays put in the sample
@@ -303,29 +484,52 @@ class PhaseViewer:
         self._geometry()
         self.sphere.set_rotation(self.displayed())
         self.cell.set_rotation(self.displayed())
-        self._footprint.set(points=self._corners)
-        self._paint_detector()
+        self._footprint.set(points=self.view.corners)
+        self.request_paint()
 
-    def _refresh_texture(self) -> None:
-        """Repaint the sphere for a new voltage or master pattern, computing
-        the image off the main thread when it is not cached."""
-        if self._texture_key() in self._textures:
-            self.sphere.set_texture(_grey_rgb(self._textures[self._texture_key()]),
-                                    shade=True, cull_backfaces=True)
-            self._paint_detector()
+    def _fill_sphere(self, start: int = 0) -> None:
+        """Paint the sphere for the current mode and voltage, coarsest level
+        first, each level simulated off the main thread; *start* levels are
+        already showing. A full simulation is only resampled, which is quick,
+        so it goes straight to full size."""
+        key = self._texture_key()
+        self._fill_generation += 1
+        generation = self._fill_generation
+        if key in self._textures:
+            self.sphere.set_texture(_grey_rgb(self._textures[key]), shade=True,
+                                    cull_backfaces=True)
+            self.fill_done = self.fill_total
             return
-        self._generation += 1
-        generation = self._generation
+        levels = sphere_levels() if key[0] == "bands" else [SPHERE_TEXTURE]
+        self.fill_done, self.fill_total = start, len(levels)
+        self._report_fill()
 
-        def painted(texture):
-            if self._closed or generation != self._generation:
+        def paint_level(index: int) -> None:
+            if index >= len(levels):
                 return
-            self.sphere.set_texture(_grey_rgb(texture), shade=True, cull_backfaces=True)
-            self._paint_detector()
+            shape = levels[index]
 
-        run_on_worker(self.session, self.texture, name="phase-viewer-texture",
-                      on_done=painted,
-                      on_error=lambda e: emit_error(f"Could not redraw the master pattern: {e}"))
+            def painted(image):
+                if self._closed or generation != self._fill_generation:
+                    return
+                if tuple(shape) == tuple(SPHERE_TEXTURE):
+                    self._textures[key] = image
+                self.sphere.set_texture(_grey_rgb(image), shade=True, cull_backfaces=True)
+                self.fill_done = index + 1
+                self._report_fill()
+                paint_level(index + 1)
+
+            run_on_worker(self.session, lambda: self.sphere_image(shape, key),
+                          name="phase-viewer-sphere", on_done=painted,
+                          on_error=lambda e: emit_error(
+                              f"Could not draw the master pattern: {e}"))
+
+        paint_level(start)
+
+    def _report_fill(self) -> None:
+        emit_progress(self.fill_done, self.fill_total,
+                      f"Simulating {phase_label(self.phase)}")
+        self.emit_setup()
 
     # ── set-up changes ───────────────────────────────────────────────────────
     def set_field(self, key: str, value: float) -> None:
@@ -339,24 +543,30 @@ class PhaseViewer:
         if self._texture_key() != old_key:
             if self.master == "full" and self._full_key() not in self._full_patterns:
                 self.master, self.full_state = "bands", "none"
-            self._refresh_texture()
+            self._fill_sphere()
 
     def set_master(self, master: str) -> None:
         if master == "bands":
             self.master = "bands"
-            self._refresh_texture()
+            self._fill_sphere()
+            self.request_paint()
             return
         if not full_simulation_available() or self.setup.microscope != "SEM":
             return
         if self._full_key() in self._full_patterns:
             self.master, self.full_state = "full", "ready"
-            self._refresh_texture()
+            self._fill_sphere()
+            self.request_paint()
             return
         self._compute_full()
 
     def set_spots(self, show: bool) -> None:
         self.show_spots = bool(show)
-        self._paint_detector()
+        self.request_paint()
+
+    def set_labels(self, show: bool) -> None:
+        self.show_labels = bool(show)
+        self.request_paint()
 
     def _simulate_full(self, key):
         """The dynamical master pattern at *key* (kV, sample tilt), on the CPU.
@@ -387,7 +597,8 @@ class PhaseViewer:
             self.full_state, self.full_note = "ready", ""
             if self._full_key() == key:
                 self.master = "full"
-                self._refresh_texture()
+                self._fill_sphere()
+                self.request_paint()
             self.emit_setup()
 
         def failed(error):
@@ -495,6 +706,9 @@ class PhaseViewer:
                       "note": self.solve_note},
             "spots": self.show_spots,
             "spots_apply": self.setup.microscope == "TEM",
+            "labels": self.show_labels,
+            "label_indices": "hkil" if self._spot_reflections.hexagonal else "hkl",
+            "fill": {"done": self.fill_done, "total": self.fill_total},
         })
 
     def close(self) -> None:
@@ -539,8 +753,9 @@ def show_phase(session, plot, payload) -> None:
     """Pop out the viewer of phase ``payload['phase']``.
 
     A viewer already built for the phase's current structure is re-sent as
-    it is. Otherwise reading the structure and computing the band sphere take
-    about a second, so they run off the main thread.
+    it is. Otherwise it opens on the coarsest band sphere, simulated with the
+    detector off the main thread in a fraction of a second, and the finer
+    spheres fill in after it (:meth:`PhaseViewer._fill_sphere`).
     """
     from de_ebsd.pipeline.ebsd.microscope import read_setup
 
@@ -563,16 +778,21 @@ def show_phase(session, plot, payload) -> None:
 
         viewer = PhaseViewer(session, tree, phase, Phase.from_cif(phase["cif_path"]),
                              setup)
-        return viewer, viewer.texture()
+        return viewer, viewer.sphere_image(sphere_levels()[0]), viewer.detector_frame()
 
     def opened(result):
-        viewer, texture = result
-        viewer.build_figure(texture)
+        viewer, sphere, frame = result
+        if len(sphere_levels()) == 1:
+            viewer._textures[viewer._texture_key()] = sphere
+        viewer.build_figure(sphere, frame)
         replaced = _viewers(tree).get(phase["id"])
         if replaced is not None:
             replaced.close()
         _viewers(tree)[phase["id"]] = viewer
+        viewer.fill_done, viewer.fill_total = 1, len(sphere_levels())
         viewer.show()
+        if viewer.fill_state != "complete":
+            viewer._fill_sphere(start=1)
         emit_status(f"{phase_label(phase)}: drag the sphere or the cell to turn the crystal.")
 
     def failed(error):
@@ -585,8 +805,8 @@ def phase_setup_set(session, plot, payload) -> None:
     """Change one thing about a phase viewer's set-up.
 
     *payload* carries ``phase`` and exactly one of ``field`` + ``value``,
-    ``master`` (bands | full), ``spots`` (bool) or ``solve_pc`` (solve the
-    pattern centre from the scan).
+    ``master`` (bands | full), ``spots`` (bool), ``labels`` (bool: the spots'
+    indices) or ``solve_pc`` (solve the pattern centre from the scan).
     """
     _tree, _phase, viewer = _viewer_for(session, plot, payload)
     if viewer is None:
@@ -598,6 +818,8 @@ def phase_setup_set(session, plot, payload) -> None:
             viewer.set_master(str(payload["master"]))
         elif "spots" in payload:
             viewer.set_spots(bool(payload["spots"]))
+        elif "labels" in payload:
+            viewer.set_labels(bool(payload["labels"]))
         elif payload.get("solve_pc"):
             viewer.solve_pattern_centre()
     except Exception as e:

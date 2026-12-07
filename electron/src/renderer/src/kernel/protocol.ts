@@ -202,6 +202,12 @@ export interface PhaseSetupMessage extends MsgBase {
   solve?: { available: boolean, state: 'none' | 'solving' | 'done' | 'error', note: string }
   spots: boolean
   spots_apply: boolean
+  /** Whether the strongest spots carry their Miller indices, and in which
+   *  form: four-index on hexagonal axes. */
+  labels: boolean
+  label_indices: 'hkl' | 'hkil'
+  /** Master-pattern resolutions painted so far, of `total`, coarsest first. */
+  fill?: { done: number, total: number }
 }
 
 export interface MetadataMessage extends MsgBase {
