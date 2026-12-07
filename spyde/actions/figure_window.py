@@ -6,16 +6,22 @@ message rather than through a registered ``Plot`` (``actions/README.md`` §6).
 Every one needs the same steps: register the figure with the renderer bridge,
 turn it into HTML, keep the Python figure referenced for as long as the window
 lives, and emit the message. :func:`register_figure` and :func:`emit_figure` are
-those steps; :class:`ImageGrid` is the common window built on them — a grid of
-grey image panels that are repainted and retitled in place.
+those steps, and :func:`close_window_figures` undoes them when the window goes;
+:class:`ImageGrid` is the common window built on them — a grid of grey image
+panels that are repainted and retitled in place.
 """
 from __future__ import annotations
 
 import logging
+import weakref
 
 import numpy as np
 
 log = logging.getLogger(__name__)
+
+#: The figures emitted into each window, for closing them with it. Weak: the
+#: shell's figure registry is what keeps a window's figures alive.
+_WINDOW_FIGURES: dict[int, weakref.WeakSet] = {}
 
 #: A bare figure never receives ``resize_figure`` (that path resolves a
 #: registered ``Plot``), so its INITIAL px size is the one it keeps and anything
@@ -66,6 +72,7 @@ def emit_figure(window_id: int, figure, title: str, *, registered=None,
 
     figure_id, html = registered or register_figure(figure)
     keep_alive(int(window_id), figure)
+    _WINDOW_FIGURES.setdefault(int(window_id), weakref.WeakSet()).add(figure)
     ipc.emit({"type": "figure", "fig_id": figure_id, "window_id": int(window_id),
               "html": html, "title": title, "is_navigator": is_navigator,
               **fields})
@@ -73,6 +80,20 @@ def emit_figure(window_id: int, figure, title: str, *, registered=None,
         ipc.emit({"type": "window_title", "window_ids": [int(window_id)],
                   "title": title})
     return figure_id
+
+
+def close_window_figures(window_id: int) -> None:
+    """Close every figure emitted into window *window_id*.
+
+    Closing releases what registering took: the renderer bridge's hold on the
+    figure and its trait observers. Without it a figure outlives its window,
+    with all of its plot data, and keeps sending updates nobody displays.
+    """
+    for figure in list(_WINDOW_FIGURES.pop(int(window_id), ())):
+        try:
+            figure.close()
+        except Exception as exc:
+            log.debug("closing a figure of window %s failed: %s", window_id, exc)
 
 
 class ImageGrid:

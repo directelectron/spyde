@@ -430,6 +430,9 @@ def attach_ipf_point_selector(tree, result, direction: str = "z") -> None:
         return
     tree._ipf_picker = widget
     tree._ipf_result = result
+    # attach_ipf_3d runs first, so an explorer window exists by now unless this
+    # tree uses the single-window layout.
+    explorer_layout = getattr(tree, "_ipf_window", None) is not None
 
     def _pick(iy, ix):
         if not (0 <= iy < ny and 0 <= ix < nx):
@@ -437,11 +440,13 @@ def attach_ipf_point_selector(tree, result, direction: str = "z") -> None:
         res = getattr(tree, "_ipf_result", result)
         d = getattr(tree, "_ipf_direction", direction)
         # Two-window layout: the IPF explorer window owns every view, and it
-        # both marks the orientation AND rotates its spheres to face it.
-        ctrl = getattr(tree, "_ipf_window", None)
-        if ctrl is not None and not getattr(ctrl, "_closed", False):
-            if ctrl.show_orientation(iy, ix):
-                return
+        # both marks the orientation AND rotates its spheres to face it. Once
+        # it is closed there is nothing left to mark.
+        if explorer_layout:
+            ctrl = getattr(tree, "_ipf_window", None)
+            if ctrl is not None and not getattr(ctrl, "_closed", False):
+                ctrl.show_orientation(iy, ix)
+            return
         p3d = getattr(tree, "_ipf_p3d", None)
         if p3d is not None:
             # Camera-preserving: move the highlight on the existing 3-D figure in
