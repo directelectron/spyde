@@ -52,7 +52,9 @@ class MDIManager:
         from spyde.drawing.plots.plot_window import PlotWindow
         from de_shell.ipc import emit
 
-        window_id = self.session.next_window_id()
+        # A window of a tree joins the tree's workspace, whatever tab is showing.
+        with self.session.in_workspace(getattr(signal_tree, "workspace_id", None)):
+            window_id = self.session.next_window_id()
         pw = PlotWindow(
             is_navigator=is_navigator,
             session=self.session,

@@ -261,7 +261,7 @@ class FileLoaderMixin:
         ipc.emit({"type": "loading", "busy": True, "text": f"Reading {name}…{hint}"})
         emit_status(f"Reading {name}…{hint}")
         threading.Thread(
-            target=self._load_file_thread,
+            target=self.bound_to_workspace(self._load_file_thread),
             args=(path,),
             daemon=True,
             name=f"load-{name}",
@@ -721,7 +721,7 @@ class FileLoaderMixin:
                   "text": f"Stacking {len(paths)} files…"})
         emit_status(f"Stacking {len(paths)} files…")
         threading.Thread(
-            target=self._load_stack_thread,
+            target=self.bound_to_workspace(self._load_stack_thread),
             args=(paths, names),
             daemon=True,
             name=f"load-stack-{len(paths)}",
@@ -912,7 +912,7 @@ class FileLoaderMixin:
     def load_example_data(self, name: str) -> None:
         emit_status(f"Loading example: {name}…")
         threading.Thread(
-            target=self._load_example_thread,
+            target=self.bound_to_workspace(self._load_example_thread),
             args=(name,),
             daemon=True,
             name=f"example-{name}",

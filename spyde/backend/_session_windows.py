@@ -188,6 +188,7 @@ class WindowManagerMixin:
         """Drop per-window backend state and tell the renderer to remove it."""
         if window_id is None:
             return
+        self._window_workspace.pop(window_id, None)
         # A controller-backed window tears itself down through its controller
         # (strain overlay + reference window, IPF nav hooks…), whatever the
         # close path was (✕, tree close, wizard stop).
