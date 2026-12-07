@@ -270,6 +270,44 @@ class TestTheCaret:
         horizontal, _ = plot.signal_tree._ebsd_strain.cross((0, 0))
         assert horizontal[:, 1].tolist() == [0.4 * 40 - 0.5] * 2
 
+    def test_the_caret_and_plot_control_edit_the_same_pattern_center(self, ebsd_session,
+                                                                      monkeypatch):
+        """Plot Control's row and the caret show one value: an edit in either
+        reaches the other, and a caret tune that did not touch it leaves an
+        edit made in Plot Control in place."""
+        from spyde.actions import pattern_center
+        sent = []
+        monkeypatch.setattr(action, "emit", sent.append)
+        plot = _pattern_plot(ebsd_session)
+        tree = plot.signal_tree
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
+        sent.clear()
+        ebsd_session._set_pattern_center(plot, {"field": "pc_z", "value": "0.7"})
+        assert [m["pc_z"] for m in sent if m.get("type") == "ebsd_strain_setup"] == [0.7]
+        action.ebsd_strain_tune(ebsd_session, plot, {"grain_deg": 2.0})
+        assert pattern_center.read(tree.root)[2] == pytest.approx(0.7)
+        axes = []
+        monkeypatch.setattr(ebsd_session, "_emit_axes", axes.append)
+        action.ebsd_strain_tune(ebsd_session, plot, {"pc_x": 0.45})
+        assert axes == [tree], "Plot Control is told about the caret's edit"
+        for node in tree.walk():
+            if pattern_center.has_pattern_center(node.signal):
+                assert pattern_center.read(node.signal)[0] == pytest.approx(0.45)
+
+    @pytest.mark.parametrize("value", [0.0, -0.2, float("nan")])
+    def test_the_caret_refuses_a_distance_indexing_cannot_use(self, ebsd_session, monkeypatch,
+                                                              value):
+        from spyde.actions import pattern_center
+        sent, errors = [], []
+        monkeypatch.setattr(action, "emit", sent.append)
+        monkeypatch.setattr(action, "emit_error", errors.append)
+        plot = _pattern_plot(ebsd_session)
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
+        action.ebsd_strain_tune(ebsd_session, plot, {"pc_z": value})
+        assert pattern_center.read(plot.signal_tree.root)[2] == pytest.approx(0.6)
+        assert errors == [pattern_center.REFUSED]
+        assert [m for m in sent if m.get("type") == "ebsd_strain_setup"][-1]["refused"] == ["pc_z"]
+
 
 class TestARunEnds:
     """Every way a run can end: the fit stops when either window closes or a

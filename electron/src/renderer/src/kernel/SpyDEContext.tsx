@@ -251,6 +251,15 @@ export interface UnitsToggle {
   reasons: Record<string, string>
 }
 
+/** An EBSD scan's pattern center, in Bruker's shares of the screen, and
+ *  whether its cross is drawn (spyde/actions/pattern_center.py). */
+export interface PatternCenter {
+  x: number
+  y: number
+  z: number
+  shown: boolean
+}
+
 // Extends the shell's chrome slice (status / logs / env setup / backend
 // death / computing overlays / toolbar action state) — see
 // @de/shell-renderer's shellState.ts. Only SpyDE's own fields are listed here.
@@ -289,6 +298,7 @@ interface State extends ShellState {
   navigatorOptions: Map<number, NavigatorOptions>   // navigator windowId → named navigators
   axes: Map<number, AxisRow[]>
   unitsToggle: Map<number, UnitsToggle | null>
+  patternCenter: Map<number, PatternCenter | null>
   // windowId → the Axes table "+" origin-pick is live on that window's plot.
   // BACKEND-OWNED (the `offset_pick` message): it owns the crosshair widget, so
   // it owns the toggle. A renderer-local boolean drifted — switching windows
@@ -333,7 +343,8 @@ type Action =
       editable?: Record<string, Record<string, string>>; info?: MetadataInfo
       chunking?: ChunkInfo | null }
   | { type: 'COMPOSITION'; windowIds: number[]; composition: Composition }
-  | { type: 'AXES'; windowIds: number[]; axes: AxisRow[]; unitsToggle: UnitsToggle | null }
+  | { type: 'AXES'; windowIds: number[]; axes: AxisRow[]; unitsToggle: UnitsToggle | null
+      patternCenter: PatternCenter | null }
   | { type: 'OFFSET_PICK'; windowId: number; on: boolean }
   | { type: 'HISTOGRAM'; windowId: number; histogram: Histogram }
   | { type: 'NAV_SHAPE_PROMPT'; prompt: NavShapePrompt | null }
@@ -500,6 +511,7 @@ function spydeReducer(state: State, action: Action): State {
         chunking: drop(state.chunking),
         axes: drop(state.axes),
         unitsToggle: drop(state.unitsToggle),
+        patternCenter: drop(state.patternCenter),
         offsetPick: drop(state.offsetPick),
         composition: drop(state.composition),
         signalTrees: drop(state.signalTrees),
@@ -539,11 +551,13 @@ function spydeReducer(state: State, action: Action): State {
     case 'AXES': {
       const axes = new Map(state.axes)
       const unitsToggle = new Map(state.unitsToggle)
+      const patternCenter = new Map(state.patternCenter)
       for (const wid of action.windowIds) {
         axes.set(wid, action.axes)
         unitsToggle.set(wid, action.unitsToggle)
+        patternCenter.set(wid, action.patternCenter)
       }
-      return { ...state, axes, unitsToggle }
+      return { ...state, axes, unitsToggle, patternCenter }
     }
 
     case 'OFFSET_PICK': {
@@ -769,6 +783,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
     navigatorOptions: new Map(),
     axes: new Map(),
     unitsToggle: new Map(),
+    patternCenter: new Map(),
     offsetPick: new Map(),
     activeActions: new Map(),
     subItems: new Map(),
@@ -1176,6 +1191,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
             windowIds: msg.window_ids ?? [],
             axes: msg.axes ?? [],
             unitsToggle: (msg.units_toggle as UnitsToggle | undefined) ?? null,
+            patternCenter: (msg.pattern_center as PatternCenter | undefined) ?? null,
           })
           break
 

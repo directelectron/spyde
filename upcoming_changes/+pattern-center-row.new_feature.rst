@@ -1,0 +1,1 @@
+An EBSD scan's pattern center is a row of the Plot Control axes table: X, Y and Z, editable like an offset, with a toggle that draws it on the pattern. Indexing and EBSD strain read the same value, and cropping the detector keeps it on the same pixel.
