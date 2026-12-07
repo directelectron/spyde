@@ -297,6 +297,31 @@ class TestChunkingAndMemory:
         np.testing.assert_allclose(om_chunked.corr, om_single.corr,
                                    rtol=1e-5)
 
+    def test_second_run_on_one_client_stays_distributed(self, library,
+                                                        matching_cache, caplog):
+        """Two runs on the same client each compute on the cluster.
+
+        Scattering the cache dict itself named the cluster data after the dict's
+        own keys ('factors', 'NA', ...), so the second run collided with the
+        first, lost its dependencies and fell back to the in-process path.
+        """
+        from distributed import Client
+
+        quats, _ = template_tables(library)
+        picks = np.arange(8)
+        s_np = _make_signal_from_templates(library, picks, nav_shape=(2, 4))
+        with Client(processes=False, n_workers=1, threads_per_worker=1,
+                    dashboard_address=None) as client:
+            with caplog.at_level("WARNING"):
+                first = _do_compute_orientations(s_np, library, PARAMS, None, None,
+                                                 cache=matching_cache, client=client)
+                second = _do_compute_orientations(s_np, library, PARAMS, None, None,
+                                                  cache=matching_cache, client=client)
+        fallbacks = [r for r in caplog.records
+                     if "distributed compute failed" in r.getMessage()]
+        assert not fallbacks, [r.getMessage() for r in fallbacks]
+        np.testing.assert_allclose(second.corr, first.corr, rtol=1e-6)
+
     def test_never_computes_full_dataset(self, library, matching_cache):
         """Memory contract: only per-chunk slices may be materialised."""
         quats, _ = template_tables(library)

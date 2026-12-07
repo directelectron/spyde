@@ -597,8 +597,12 @@ def _do_compute_orientations(
     result4 = None
     if client is not None:
         # Scatter the cache (broadcast) so it isn't pickled into every task.
+        # As ONE object under a key of its own: scattering the dict itself names
+        # the cluster data after the dict's keys ('factors', 'NA', ...), so a
+        # second run on the same client collided with the first and lost its
+        # dependencies.
         try:
-            cache_arg = client.scatter(cache, broadcast=True)
+            [cache_arg] = client.scatter([cache], broadcast=True, hash=False)
         except Exception:
             cache_arg = cache
         try:
