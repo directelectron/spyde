@@ -89,7 +89,6 @@ class EbsdStrainWizard(WizardController):
         self.reference_plot = None
         self.overlays: list = []
         self.result_tree = None
-        self._stopped = None
 
     # ── geometry ──
     def geometry(self):
@@ -245,10 +244,11 @@ class EbsdStrainWizard(WizardController):
         """Build the reference and fit the scan on a worker, in a new EBSD
         Strain tree whose εxx map fills in as it goes.
 
-        A run belongs to its tree, not to the caret: closing the caret leaves
+        A run belongs to the scan, not to the caret: closing the caret leaves
         it running. Closing the scan or the result window stops it, and so
-        does a second Run; a stopped or failed run closes its tree, since a
-        partial map with zeros where nothing was fitted is not a result."""
+        does a second Run, from this caret or one opened since; a stopped or
+        failed run closes its tree, since a partial map with zeros where
+        nothing was fitted is not a result."""
         from spyde.actions.lifecycle import run_on_worker
 
         self._cancel()
@@ -258,7 +258,7 @@ class EbsdStrainWizard(WizardController):
         rotations, phases, symmetry, reference_rotation, reference_phase = self.orientations()
         result_tree = self._open_result_window()
         stopped = [False]
-        self._stopped = stopped
+        self.tree._ebsd_strain_run = stopped
         trees = (self.tree, result_tree)
         for tree in trees:
             tree.register_cancel(flag=stopped)
@@ -306,9 +306,9 @@ class EbsdStrainWizard(WizardController):
                 tree.unregister_cancel(flag=stopped)
             # A run stopped by a second Run says nothing: the caret now
             # reports the new one.
-            latest = self._stopped is stopped
+            latest = getattr(self.tree, "_ebsd_strain_run", None) is stopped
             if latest:
-                self._stopped = None
+                self.tree._ebsd_strain_run = None
             # The tree refuses new nodes while it is locked, so it is unlocked
             # before the components are added to it.
             unlock_tree(result_tree)
@@ -320,7 +320,16 @@ class EbsdStrainWizard(WizardController):
                     emit({"type": "ebsd_strain_stopped", "window_id": self.src_plot.window_id,
                           "error": None if error is None else str(error)})
                 return
-            self._finish(result_tree, maps)
+            try:
+                self._finish(result_tree, maps)
+            except Exception as e:
+                log.exception("filling the EBSD strain tree failed")
+                self._close_result(result_tree)
+                emit_error(f"EBSD strain failed: {e}")
+                if latest:
+                    emit({"type": "ebsd_strain_stopped", "window_id": self.src_plot.window_id,
+                          "error": str(e)})
+                return
             fitted = int(np.isfinite(maps.score).sum())
             emit_status(f"EBSD strain: {fitted} of {maps.score.size} points fitted "
                         f"(mean score {np.nanmean(maps.score):.3f})")
@@ -366,26 +375,23 @@ class EbsdStrainWizard(WizardController):
     def _paint(self, result_tree, maps) -> None:
         """Push the εxx map (NaN where not fitted yet) to the result window,
         on the main thread."""
-        plot = next(iter(getattr(result_tree, "signal_plots", []) or []), None)
-        if plot is None:
-            return
+        from spyde.actions.lifecycle import paint_signal_plots
+
         frame = np.array(maps.strain[..., 0, 0] * 100.0, np.float32)
 
         def paint():
-            try:
-                plot.needs_auto_level = True
-                plot.set_data(frame)
-            except Exception as e:
-                log.debug("painting the EBSD strain map failed: %s", e)
+            paint_signal_plots(result_tree, frame)
 
         dispatch = getattr(self.session, "_dispatch_to_main", None)
         dispatch(paint) if dispatch is not None else paint()
 
     def _cancel(self) -> None:
-        """Stop the run in flight; its own ending closes its tree."""
-        if self._stopped is not None:
-            self._stopped[0] = True
-            self._stopped = None
+        """Stop the scan's run in flight, whichever caret started it; its own
+        ending closes its tree."""
+        stopped = getattr(self.tree, "_ebsd_strain_run", None)
+        if stopped is not None:
+            stopped[0] = True
+            self.tree._ebsd_strain_run = None
 
     def _finish(self, result_tree, maps) -> None:
         """Every component into the run's tree: εxx as its root, the others,
