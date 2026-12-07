@@ -1,1 +1,0 @@
-The diffraction spots in a phase's pop-out are now labelled with their Miller indices (four-index on hexagonal axes), the strongest twelve that do not crowd each other, behind a toggle beside the spots.

@@ -1,1 +1,0 @@
-A phase's pop-out now shows its three panes the moment it opens and fills in the master pattern from coarse to fine (the figure in about 1.2 s instead of 3.5 s), and turning the crystal no longer lags: the detector simulates off the main loop, at most one behind the pointer, so it stops on the release instead of catching up for 3–5 s.

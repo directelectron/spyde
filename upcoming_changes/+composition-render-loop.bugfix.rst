@@ -1,1 +1,0 @@
-The Composition dock no longer re-renders in a loop on a window with no composition, which spent about 70,000 React commits per idle second and filled the dev log with "Maximum update depth exceeded".
