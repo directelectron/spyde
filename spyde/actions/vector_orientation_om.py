@@ -302,7 +302,10 @@ def vom_generate_library(session, plot, payload) -> None:
             finally:
                 panel.stop_filling()
             n_orientations = sum(int(m.zone_axes.shape[0]) for m in fitter._maps)
-            note = _coarsened_step_note(fitter, phases, float(resolution))
+            from spyde.crystal_phase import symmetry_notes
+            note = "; ".join(n for n in (
+                symmetry_notes(phases),
+                _coarsened_step_note(fitter, phases, float(resolution))) if n) or None
 
             # The correlation surface the matcher picks its answer off, one
             # triangle per phase. A single best number cannot say whether the

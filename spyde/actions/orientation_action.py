@@ -378,10 +378,15 @@ def om_generate_library(session, plot, payload) -> None:
                 overlay=overlay, refine_ipf=refine_ipf,
                 voltage=voltage, recip_r=recip_r,
             )
+            # A phase whose file claimed no symmetry had it found from its
+            # atoms; say so, since the library is not what the file said.
+            from spyde.crystal_phase import symmetry_notes
+            note = symmetry_notes(phases)
             emit_status(f"Orientation: library ready ({n_templates} templates, "
-                        f"{len(phases)} phase(s)) — move the crosshair to refine")
+                        f"{len(phases)} phase(s)) — move the crosshair to refine"
+                        + (f". {note}" if note else ""))
             emit({"type": "om_library_ready", "window_id": getattr(src, "window_id", None),
-                  "ok": True, "n_templates": n_templates})
+                  "ok": True, "n_templates": n_templates, "note": note})
         except Exception as e:
             emit_error(f"Generate Library failed: {e}")
             emit({"type": "om_library_ready", "window_id": getattr(src, "window_id", None),

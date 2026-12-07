@@ -106,11 +106,18 @@ def ipf_xy_for_rotations(rotations, phase, direction: str = "z"):
         np.atleast_1d(np.asarray(y, dtype=float))
 
 
-def ipf_triangle_xy(phase):
+def ipf_triangle_xy(phase, label_offset: float = 0.25):
     """(xy_edges, label_xy, label_texts) outlining the fundamental sector.
 
     Same output as the refine-step helper in actions/pyxem.py — kept here so
-    GUI code and tests can use it without importing Qt-heavy modules.
+    GUI code and tests can use it without importing Qt-heavy modules. Each
+    label sits ``label_offset`` of its distance from the sector's centre
+    further out than its corner.
+
+    Point group 1 has no fundamental sector: orix gives it no edges and no
+    corners, and every caller takes the min and max of the outline to size
+    its panel. Its sector is the whole sphere, drawn as the upper hemisphere
+    (the unit circle in the stereographic projection), with no corner labels.
     """
     from orix.projections import StereographicProjection
     from pyxem.signals.indexation_results import (
@@ -118,21 +125,26 @@ def ipf_triangle_xy(phase):
     )
     s = StereographicProjection()
     sector = phase.point_group.fundamental_sector
+    if sector.edges.size == 0:
+        angle = np.linspace(0.0, 2.0 * np.pi, 361)
+        return (np.vstack((np.cos(angle), np.sin(angle))).T, np.empty((0, 2)), [])
     edges = _closed_edges_in_hemisphere(sector.edges, sector)
     ex, ey = s.vector2xy(edges)
-    xy_edges = np.vstack((ex, ey)).T
-    try:
-        raw_labels = _get_ipf_axes_labels(sector.vertices,
-                                          symmetry=phase.point_group)
-        labels = [lbl.replace("$", "") for lbl in raw_labels]
-        lx, ly = s.vector2xy(sector.vertices)
-        lx = np.atleast_1d(np.array(lx, dtype=float))
-        ly = np.atleast_1d(np.array(ly, dtype=float))
-        cx, cy = float(np.mean(lx)), float(np.mean(ly))
-        label_xy = np.vstack([lx + 0.25 * (lx - cx),
-                              ly + 0.25 * (ly - cy)]).T
-    except Exception:
-        labels, label_xy = [], np.empty((0, 2))
+    xy_edges = np.vstack((np.atleast_1d(ex), np.atleast_1d(ey))).T.astype(float)
+    labels, label_xy = [], np.empty((0, 2))
+    if sector.vertices.size:
+        try:
+            raw_labels = _get_ipf_axes_labels(sector.vertices,
+                                              symmetry=phase.point_group)
+            labels = [str(lbl).replace("$", "") for lbl in raw_labels]
+            lx, ly = s.vector2xy(sector.vertices)
+            lx = np.atleast_1d(np.array(lx, dtype=float))
+            ly = np.atleast_1d(np.array(ly, dtype=float))
+            cx, cy = float(np.mean(lx)), float(np.mean(ly))
+            label_xy = np.vstack([lx + label_offset * (lx - cx),
+                                  ly + label_offset * (ly - cy)]).T
+        except Exception:
+            labels, label_xy = [], np.empty((0, 2))
     return xy_edges, label_xy, labels
 
 
