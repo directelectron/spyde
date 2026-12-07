@@ -17,6 +17,7 @@
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
 import { useDebouncedAction, useWizardEvent } from './wizardHooks'
+import type { ErrorInfo } from '../kernel/errorCopy'
 import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures } from './SamplePhases'
 
 const TABS = ['Load', 'Library', 'Refine', 'Run'] as const
@@ -67,6 +68,9 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   const [status, setStatus] = React.useState(
     saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Maps.'
                     : 'Add a phase to begin.')
+  // A failed library build, kept for the footer's Copy (it shows while the status
+  // still says so).
+  const [statusError, setStatusError] = React.useState<ErrorInfo | null>(null)
 
   // Persist the state for this window on every change so reopening restores it.
   React.useEffect(() => {
@@ -90,7 +94,9 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
     } else {
       setLibReady(false)
       setTab('Library')
-      setStatus(`Library failed: ${String(detail.error ?? 'unknown error')}`)
+      const failure = `Library failed: ${String(detail.error ?? 'unknown error')}`
+      setStatus(failure)
+      setStatusError({ message: failure, details: detail.details == null ? null : String(detail.details) })
     }
   })
 
@@ -134,7 +140,8 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
 
   return (
     <WizardShell testid="vector-orientation-wizard" title="Vector Orientation Mapping" posStyle={caretPos}
-      onClose={onClose} closeTestid="vom-close" status={status} statusTestid="vom-status">
+      onClose={onClose} closeTestid="vom-close" status={status} statusTestid="vom-status"
+      statusError={statusError}>
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `vom-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
 

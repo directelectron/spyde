@@ -42,6 +42,7 @@ from spyde.drawing.selectors.base_selector import event_handler_fn
 # function at import time — the patch would then never be seen and every
 # message assertion would silently observe nothing.
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -1102,11 +1103,11 @@ class FitWizard(WizardController):
         if self.session is None:
             return None
         if self.store is None or not self.store.coverage()[0]:
-            ipc.emit_error("Fit: fit something before keeping the maps")
+            emit_error("Fit: fit something before keeping the maps")
             return None
         maps = self.result_maps()
         if not maps:
-            ipc.emit_error("Fit: no component produced a map")
+            emit_error("Fit: no component produced a map")
             return None
         return self._open_maps(maps)
 
@@ -1488,7 +1489,7 @@ def _send_catalogue(session, wiz, src, gen: int) -> None:
 def fit_open(session, plot, payload=None) -> None:
     src, tree = _src_plot_tree(session, plot)
     if src is None or tree is None:
-        ipc.emit_error("Fit: no active dataset")
+        emit_error("Fit: no active dataset")
         return
     wiz = getattr(tree, "_fit_wizard", None)
     if wiz is not None and not wiz._closed:
@@ -1524,24 +1525,24 @@ def _eels_edge_spec(wiz, payload):
     subshell = ((payload or {}).get("element_subshell")
                 or (payload or {}).get("subshell"))
     if not subshell:
-        ipc.emit_error("Fit: no edge given — pick one (e.g. O_K) from the list")
+        emit_error("Fit: no edge given — pick one (e.g. O_K) from the list")
         return None
     try:
         from spyde.fitting import ModelSpec
         from spyde.spectroscopy import edges as eels_edges
         from spyde.spectroscopy import prepare_eels_edges
     except ImportError as e:                              # pragma: no cover
-        ipc.emit_error(f"Fit: EELS edges are unavailable ({e})")
+        emit_error(f"Fit: EELS edges are unavailable ({e})")
         return None
 
     try:
         cspec = eels_edges.edge_component_spec(wiz.signal, subshell)
     except (eels_edges.MissingExtra,
             eels_edges.MissingMicroscopeParameters, ValueError) as e:
-        ipc.emit_error(f"Fit: {e}")
+        emit_error(f"Fit: {e}")
         return None
     except Exception as e:
-        ipc.emit_error(f"Fit: cannot add the {subshell} edge ({e})")
+        emit_error(f"Fit: cannot add the {subshell} edge ({e})")
         return None
 
     # Attach the batched GOS curves NOW rather than at fit time. The integral
@@ -1565,7 +1566,7 @@ def fit_add_component(session, plot, payload) -> None:
         return
     kind = (payload or {}).get("kind")
     if not kind:
-        ipc.emit_error("Fit: no component kind given")
+        emit_error("Fit: no component kind given")
         return
 
     x = wiz.axis()
@@ -1585,7 +1586,7 @@ def fit_add_component(session, plot, payload) -> None:
                 kind, int((payload or {}).get("order", 2))
                 if kind == "Polynomial" else None)
         except Exception as e:
-            ipc.emit_error(f"Fit: cannot add {kind} ({e})")
+            emit_error(f"Fit: cannot add {kind} ({e})")
             return
         _seed_for_preview(cspec, lo, hi)
     # Put it on THIS spectrum, or the component arrives five orders of
@@ -1629,7 +1630,7 @@ def fit_from_composition(session, plot, payload) -> None:
     """
     wiz, tree = _wizard(session, plot)
     if wiz is None:
-        ipc.emit_error("Fit: open the Fit caret first")
+        emit_error("Fit: open the Fit caret first")
         return
     p = payload or {}
     raw = p.get("elements")
@@ -1641,17 +1642,17 @@ def fit_from_composition(session, plot, payload) -> None:
             MissingExtra, model_for_composition, prepare_eels_edges,
         )
     except ImportError:
-        ipc.emit_error('Composition models need exspy — '
+        emit_error('Composition models need exspy — '
                        'pip install exspy')
         return
 
     try:
         spec, info = model_for_composition(wiz.signal, elements or None)
     except MissingExtra as e:
-        ipc.emit_error(str(e))
+        emit_error(str(e))
         return
     except Exception as e:
-        ipc.emit_error(f"Fit: could not build a model for {elements or 'this signal'} ({e})")
+        emit_error(f"Fit: could not build a model for {elements or 'this signal'} ({e})")
         return
 
     note = ""
@@ -1748,23 +1749,23 @@ def fit_current(session, plot, payload=None) -> None:
     """
     wiz, tree = _wizard(session, plot)
     if wiz is None:
-        ipc.emit_error("Fit: open the Fit caret first")
+        emit_error("Fit: open the Fit caret first")
         return
     if not len(wiz.spec):
-        ipc.emit_error("Fit: add at least one component first")
+        emit_error("Fit: add at least one component first")
         return
 
     from spyde.fitting import components as tcomp
     if not tcomp.supports(wiz.spec):
         unsupported = sorted({c.kind for c in wiz.spec.active_components
                               if c.kind not in tcomp.available()})
-        ipc.emit_error(f"Fit: {', '.join(unsupported)} has no batched "
+        emit_error(f"Fit: {', '.join(unsupported)} has no batched "
                        f"implementation yet")
         return
 
     spectrum = wiz.displayed_spectrum()
     if spectrum is None:
-        ipc.emit_error("Fit: no spectrum on screen yet")
+        emit_error("Fit: no spectrum on screen yet")
         return
     try:
         values, chisq, status = fit_one_spectrum(
@@ -1775,7 +1776,7 @@ def fit_current(session, plot, payload=None) -> None:
         # a preview and a step in the workflow.
         wiz.spec.set_flat_values(values)
     except Exception as e:
-        ipc.emit_error(f"Fit: fitting this spectrum failed ({e})")
+        emit_error(f"Fit: fitting this spectrum failed ({e})")
         return
 
     wiz.result = None          # a single-spectrum fit is NOT a scan result
@@ -1791,17 +1792,17 @@ def fit_run(session, plot, payload=None) -> None:
     """Fit EVERY navigation position, batched, on a worker."""
     wiz, tree = _wizard(session, plot)
     if wiz is None:
-        ipc.emit_error("Fit: open the Fit caret first")
+        emit_error("Fit: open the Fit caret first")
         return
     if not len(wiz.spec):
-        ipc.emit_error("Fit: add at least one component first")
+        emit_error("Fit: add at least one component first")
         return
 
     from spyde.fitting import components as tcomp
     if not tcomp.supports(wiz.spec):
         unsupported = sorted({c.kind for c in wiz.spec.active_components
                               if c.kind not in tcomp.available()})
-        ipc.emit_error(f"Fit: {', '.join(unsupported)} has no batched "
+        emit_error(f"Fit: {', '.join(unsupported)} has no batched "
                    f"implementation yet")
         return
 
@@ -1901,13 +1902,13 @@ def fit_save_model(session, plot, payload=None) -> None:
     """
     wiz, _tree = _wizard(session, plot)
     if wiz is None or wiz.store is None:
-        ipc.emit_error("Fit: open the Fit caret first")
+        emit_error("Fit: open the Fit caret first")
         return
     name = str((payload or {}).get("name") or "").strip() or "spyde fit"
     try:
         wiz.store.save_as(name)
     except Exception as e:
-        ipc.emit_error(f"Fit: could not store the model ({e})")
+        emit_error(f"Fit: could not store the model ({e})")
         return
     done, total = wiz.store.coverage()
     ipc.emit_status(f"Model '{name}' stored on the signal ({done}/{total} "
@@ -1920,19 +1921,19 @@ def fit_load_model(session, plot, payload=None) -> None:
     from spyde.fitting import ModelSpec
     wiz, tree = _wizard(session, plot)
     if wiz is None:
-        ipc.emit_error("Fit: open the Fit caret first")
+        emit_error("Fit: open the Fit caret first")
         return
     names = wiz.store.stored_names() if wiz.store is not None else []
     name = str((payload or {}).get("name") or "").strip()
     if not name:
         name = names[-1] if names else ""
     if not name:
-        ipc.emit_error("Fit: this signal has no stored models")
+        emit_error("Fit: this signal has no stored models")
         return
     try:
         spec, store = FitStore.restore(ModelSpec, wiz.signal, name)
     except Exception as e:
-        ipc.emit_error(f"Fit: could not restore '{name}' ({e})")
+        emit_error(f"Fit: could not restore '{name}' ({e})")
         return
     wiz.spec = spec
     tree.fit_store = store
@@ -1959,11 +1960,11 @@ def fit_refit_poor(session, plot, payload=None) -> None:
     """
     wiz, tree = _wizard(session, plot)
     if wiz is None or wiz.result is None:
-        ipc.emit_error("Fit: fit all spectra before refitting the poor ones")
+        emit_error("Fit: fit all spectra before refitting the poor ones")
         return
     nav_shape = wiz.nav_shape()
     if not nav_shape:
-        ipc.emit_error("Fit: this signal has no navigation grid to compare")
+        emit_error("Fit: this signal has no navigation grid to compare")
         return
 
     spec = wiz.spec.copy()
@@ -2013,6 +2014,6 @@ def fit_refit_poor(session, plot, payload=None) -> None:
 def fit_commit(session, plot, payload=None) -> None:
     wiz, _tree = _wizard(session, plot)
     if wiz is None:
-        ipc.emit_error("Fit: nothing to commit")
+        emit_error("Fit: nothing to commit")
         return
     wiz.commit()

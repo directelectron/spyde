@@ -26,6 +26,7 @@
  * does NOT apply to a coachmark tour, whose whole job is to sit over live UI.
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { CopyableError } from './CopyableError'
 import type { Guide, GuideStep, Placement } from '@guides/index'
 import { Markdown } from '@guides/markdown'
 import { useSpyDE } from '../kernel/SpyDEContext'
@@ -139,6 +140,7 @@ export function Tour({ guide, onClose }: { guide: Guide; onClose: () => void }) 
   // Auto-load (guide.autoload) lifecycle: 'idle' → 'loading' → 'done'|'error'.
   const [autoloadState, setAutoloadState] =
     useState<'idle' | 'loading' | 'done' | 'error'>(guide.autoload ? 'loading' : 'done')
+  const [autoloadError, setAutoloadError] = useState<string | null>(null)
   // The walked sequence = the authored steps + (when the guide has background
   // reading) one trailing "More info" step.
   const infoStep = moreInfoStep(guide)
@@ -189,7 +191,11 @@ export function Tour({ guide, onClose }: { guide: Guide; onClose: () => void }) 
     didAutoloadRef.current = true
     runDrive(guide.autoload, guide.steps[0], { sendAction: sendRef.current })
       .then(() => { if (!cancelled) setAutoloadState('done') })
-      .catch(() => { if (!cancelled) setAutoloadState('error') })
+      .catch((err) => {
+        if (cancelled) return
+        setAutoloadError(String((err as Error)?.stack ?? err))
+        setAutoloadState('error')
+      })
     return () => {
       cancelled = true
       // Tour is unmounting (Done / ✕ / Esc): tear down the tutorial data it
@@ -335,8 +341,10 @@ export function Tour({ guide, onClose }: { guide: Guide; onClose: () => void }) 
         )}
         {i === 0 && autoloadState === 'error' && (
           <div data-testid="tour-autoload-error" style={styles.errNote}>
-            Couldn’t auto-load the tutorial data — open it from{' '}
-            <strong>Examples → Dummy Data</strong> and follow along.
+            <CopyableError testid="tour-autoload-error-copyable"
+              message={'Couldn’t auto-load the tutorial data — open it from '
+                + 'Examples → Dummy Data and follow along.'}
+              details={autoloadError} />
           </div>
         )}
         {/* Say once, up front, that the app stays usable and how to leave —

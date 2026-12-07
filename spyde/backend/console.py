@@ -42,6 +42,7 @@ import threading
 import traceback
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -671,7 +672,7 @@ class ConsoleSession:
                 # tree picks up a positional alias + chip automatically.
                 self._session._add_signal(prepared, source_path=None)
             except Exception as e:  # noqa: BLE001
-                ipc.emit_error(f"Console: failed to open window: {e}")
+                emit_error(f"Console: failed to open window: {e}")
                 log.exception("console materialise failed")
 
         self._dispatch(_open)

@@ -619,7 +619,7 @@ def open_multiangle_navigator(session, tree):
     Returns the controller — or None for a tree that is not a multi-angle
     acquisition, or one whose angle axis has no navigation selector to drive.
     """
-    from de_shell.ipc import emit_error
+    from spyde.backend.error_details import emit_error
 
     existing = getattr(tree, _WINDOW_ATTRIBUTE, None)
     if existing is not None and not existing._closed:
@@ -678,7 +678,7 @@ def _tree_for(session, plot, payload):
 
 def multiangle_show_angles(session, plot, payload) -> None:
     """Staged action — open the polar angle navigator for the acting tree."""
-    from de_shell.ipc import emit_error
+    from spyde.backend.error_details import emit_error
 
     tree = _tree_for(session, plot, payload)
     if tree is None:

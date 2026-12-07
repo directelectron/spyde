@@ -31,6 +31,7 @@
  * whether the acquisition can be opened.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { CopyableError } from './CopyableError'
 import { TabRow, Field, NumInput, Info, PrimaryButton, ModalDialog, S } from './WizardShell'
 import { formatBytes } from '../kernel/format'
 import { Dropdown } from './Dropdown'
@@ -776,7 +777,10 @@ export function MultiAngleLoader({ sendAction, onClose }: {
     <div style={styles.zoomDetail}>
       <div style={styles.zoomFacts}>{memberFacts(member)}</div>
       {member.error && (
-        <div style={styles.zoomError}>⚠ {member.error}</div>
+        <div style={styles.zoomError}>
+          <CopyableError testid={`maped-zoom-error-${member.index}`}
+            message={`${member.name}: ${member.error}`} />
+        </div>
       )}
       <div style={styles.zoomAngles}>
         <NumInput testid={`maped-tilt-${member.index}`} label="tilt" suffix="°"
@@ -1404,7 +1408,8 @@ function ProblemList({ members }: { members: MapedMember[] }) {
         <div key={member.index} data-testid={`maped-member-error-${member.index}`}
           style={styles.problemRow}>
           <span style={styles.problemName}>{member.name}</span>
-          <span style={styles.problemText}>⚠ {member.error}</span>
+          <CopyableError inline testid={`maped-member-error-copyable-${member.index}`}
+            message={`⚠ ${member.error ?? ''}`} style={styles.problemText} />
         </div>
       ))}
     </div>

@@ -13,6 +13,7 @@
  * can attach to an email.
  */
 import React, { useEffect, useState } from 'react'
+import { CopyableError } from './CopyableError'
 import { ModalDialog, S } from './WizardShell'
 
 type Phase = 'writing' | 'sending' | 'done'
@@ -157,7 +158,9 @@ function Outcome({ result, canSend }: { result: SubmitResult; canSend: boolean }
             : 'Report saved on this computer.'}
       </p>
       {result.error && !result.sent && canSend && (
-        <p style={styles.sub} data-testid="report-error">{result.error}</p>
+        <div style={styles.sub} data-testid="report-error">
+          <CopyableError testid="report-error-copyable" message={result.error} />
+        </div>
       )}
       {result.bundlePath && (
         <>

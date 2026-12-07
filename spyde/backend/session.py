@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from hyperspy.signal import BaseSignal
 
-from de_shell.ipc import emit, emit_status, emit_error, emit_progress
+from de_shell.ipc import emit, emit_status, emit_progress
+from spyde.backend.error_details import emit_error
 from de_shell.session import SessionBase
 from spyde.backend._session_axes import AxesEditorMixin
 from spyde.backend._session_actions import (

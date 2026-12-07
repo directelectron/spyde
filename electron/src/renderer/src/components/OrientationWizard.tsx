@@ -12,6 +12,7 @@
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
 import { useDebouncedAction, useWizardEvent } from './wizardHooks'
+import type { ErrorInfo } from '../kernel/errorCopy'
 import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures } from './SamplePhases'
 
 const TABS = ['Load', 'Library', 'Refine', 'Run'] as const
@@ -47,6 +48,9 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
   const [status, setStatus] = React.useState(
     saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Map.'
                     : 'Add a phase to begin.')
+  // A failed library build, kept for the footer's Copy (it shows while the status
+  // still says so).
+  const [statusError, setStatusError] = React.useState<ErrorInfo | null>(null)
 
   React.useEffect(() => {
     _omStore.set(windowId, { tab, voltage, resolution, minInt, gamma, refineMinInt, normalize, nBest, libReady })
@@ -64,7 +68,9 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
     } else {
       setLibReady(false)
       setTab('Library')
-      setStatus(`Library failed: ${String(detail.error ?? 'unknown error')}`)
+      const failure = `Library failed: ${String(detail.error ?? 'unknown error')}`
+      setStatus(failure)
+      setStatusError({ message: failure, details: detail.details == null ? null : String(detail.details) })
     }
   })
 
@@ -92,7 +98,8 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
 
   return (
     <WizardShell testid="orientation-wizard" title="Orientation Mapping" posStyle={caretPos}
-      onClose={onClose} closeTestid="om-close" status={status} statusTestid="om-status">
+      onClose={onClose} closeTestid="om-close" status={status} statusTestid="om-status"
+      statusError={statusError}>
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `om-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
 

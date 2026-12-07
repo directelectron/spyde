@@ -54,6 +54,7 @@ import os
 import numpy as np
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 from spyde.actions.lifecycle import bump_generation, is_current, run_on_worker
 from spyde.actions.playback import _units_to_seconds
 from spyde.actions.movie_export import traces as _traces
@@ -1108,7 +1109,7 @@ def report_add_movie_cell(session, plot, payload) -> None:
             cell.movie.source = SignalRef.from_plot(src)
             cell.placeholder = False
         elif src is not None and wid is not None:
-            ipc.emit_error("Movie: the dropped window is not an in-situ movie.")
+            emit_error("Movie: the dropped window is not an in-situ movie.")
     _insert_cell(mgr.doc, cell, payload.get("index"))
     mgr.dirty = True
     mgr.emit_state()
@@ -1125,18 +1126,18 @@ def report_set_movie_source(session, plot, payload) -> None:
     from spyde.actions.report.model import SignalRef
     mgr = _manager(session)
     if not mgr.open:
-        ipc.emit_error("report_set_movie_source: no open report.")
+        emit_error("report_set_movie_source: no open report.")
         return
     cell = mgr.doc.cell_by_id(payload.get("cell_id"))
     if cell is None or cell.cell_type != "movie":
-        ipc.emit_error("report_set_movie_source: not a movie cell.")
+        emit_error("report_set_movie_source: not a movie cell.")
         return
     src = _resolve_source_plot(session, payload.get("source_window_id"))
     if src is None:
-        ipc.emit_error("report_set_movie_source: source window not found.")
+        emit_error("report_set_movie_source: source window not found.")
         return
     if not _is_insitu_plot(src):
-        ipc.emit_error("Movie: the source window is not an in-situ movie.")
+        emit_error("Movie: the source window is not an in-situ movie.")
         return
     if cell.movie is None:
         from spyde.actions.report.model import MovieSpec
@@ -1171,11 +1172,11 @@ def movie_open(session, plot, payload) -> None:
     opens in the pick-a-signal state (has_source:false)."""
     mgr = _manager(session)
     if not mgr.open:
-        ipc.emit_error("movie_open: no open report.")
+        emit_error("movie_open: no open report.")
         return
     cell = mgr.doc.cell_by_id(payload.get("cell_id"))
     if cell is None or cell.cell_type != "movie":
-        ipc.emit_error("movie_open: not a movie cell.")
+        emit_error("movie_open: not a movie cell.")
         return
     if cell.movie is None:
         from spyde.actions.report.model import MovieSpec
@@ -1352,7 +1353,7 @@ def movie_drop_window(session, plot, payload) -> None:
     ``{cell_id, source_window_id, xy?}``."""
     src = _resolve_source_plot(session, payload.get("source_window_id"))
     if src is None:
-        ipc.emit_error("Movie drop: source window not found.")
+        emit_error("Movie drop: source window not found.")
         return
     data = getattr(src, "displayed_data", None)
     ndim = np.asarray(data).ndim if isinstance(data, np.ndarray) else 0
@@ -1361,7 +1362,7 @@ def movie_drop_window(session, plot, payload) -> None:
     elif ndim == 2:
         movie_add_overlay_image(session, plot, payload)
     else:
-        ipc.emit_error("Movie drop: unsupported window (need a 1-D signal or 2-D image).")
+        emit_error("Movie drop: unsupported window (need a 1-D signal or 2-D image).")
 
 
 def movie_add_overlay_image(session, plot, payload) -> None:
@@ -1387,11 +1388,11 @@ def movie_add_overlay_image(session, plot, payload) -> None:
         return
     src = _resolve_source_plot(session, payload.get("source_window_id"))
     if src is None:
-        ipc.emit_error("Add overlay image: source window not found.")
+        emit_error("Add overlay image: source window not found.")
         return
     frame = getattr(src, "displayed_data", None)
     if not isinstance(frame, np.ndarray) or frame.ndim != 2:
-        ipc.emit_error("Add overlay image: source is not a 2-D image.")
+        emit_error("Add overlay image: source is not a 2-D image.")
         return
     cell.movie.overlay_image = {
         "source": SignalRef.from_plot(src).to_dict(),
@@ -1443,11 +1444,11 @@ def movie_add_text_overlay(session, plot, payload) -> None:
         return
     src = _resolve_source_plot(session, payload.get("source_window_id"))
     if src is None:
-        ipc.emit_error("Add text overlay: source window not found.")
+        emit_error("Add text overlay: source window not found.")
         return
     tr = _traces.capture_from_plot(src)
     if tr is None:
-        ipc.emit_error("Add text overlay: source window is not a 1-D plot.")
+        emit_error("Add text overlay: source window is not a 1-D plot.")
         return
     xy = payload.get("xy") or [8, 8 + 26 * len(cell.movie.text_overlays)]
     ov = {
@@ -1473,7 +1474,8 @@ def movie_export(session, plot, payload) -> None:
     """Render the movie to ``{cell_id, path}`` on a worker thread — memory-safe,
     generation-guarded, per-frame cancellable, with partial-file cleanup and a
     poster re-bake on success. Emits progress + ``movie_done``."""
-    from de_shell.ipc import emit_error, emit_status, emit_progress
+    from de_shell.ipc import emit_status, emit_progress
+    from spyde.backend.error_details import emit_error
     mgr = _manager(session)
     if not mgr.open:
         emit_error("movie_export: no open report.")

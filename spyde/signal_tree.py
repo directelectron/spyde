@@ -1173,7 +1173,7 @@ class BaseSignalTree:
         local: bool | None = None,
         **kwargs,
     ) -> BaseSignal | None:
-        from de_shell.ipc import emit_error
+        from spyde.backend.error_details import emit_error
         from spyde.actions.lifecycle import refuse_if_locked
 
         # Same lock as add_node — refuse BEFORE running the transformation, so a

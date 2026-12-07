@@ -41,7 +41,8 @@ import logging
 
 import numpy as np
 
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error
 from spyde.actions.composition import _sample, phase_label
 from spyde.actions.lifecycle import run_on_worker
 from spyde.drawing.selectors.base_selector import event_handler_fn

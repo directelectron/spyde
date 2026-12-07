@@ -13,6 +13,7 @@ import logging
 import math
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -235,10 +236,10 @@ class AxesEditorMixin:
         unit = str(payload.get("units", "")).strip()
         reason = available_units(tree.root).get(unit)
         if reason:
-            ipc.emit_error(f"Cannot show the detector in {unit}: it {reason}.")
+            emit_error(f"Cannot show the detector in {unit}: it {reason}.")
             return
         if not convert_signal_axes(tree.root, unit):
-            ipc.emit_error(f"Could not express the detector axes in {unit}.")
+            emit_error(f"Could not express the detector axes in {unit}.")
             return
         self._recalibrate(tree)
         ipc.emit_status(f"Detector axes now in {unit}")

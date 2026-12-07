@@ -1,6 +1,7 @@
 import React from 'react'
 import { useSpyDE } from '../kernel/SpyDEContext'
 import { DaskMonitor } from './DaskMonitor'
+import { CopyableError } from './CopyableError'
 
 // One-time keyframes for the loading spinner (renderer has no global CSS file).
 if (typeof document !== 'undefined' && !document.getElementById('spyde-spin-kf')) {
@@ -33,9 +34,17 @@ export function StatusBar({ logOpen, onToggleLog }: {
       {/* Spinner during a long file read so the cold-cache load of a big file
           doesn't look hung. */}
       {busy && <span data-testid="loading-spinner" style={styles.spinner} aria-label="Loading" />}
-      <span style={styles.text} data-testid="status-text">
-        {busy && state.loading.text ? state.loading.text : state.status}
-      </span>
+      {!(busy && state.loading.text) && state.statusError?.status === state.status ? (
+        <span style={{ ...styles.text, ...styles.errorRow }} data-testid="status-text">
+          <span style={styles.errorGlyph}>{'⚠ '}</span>
+          <CopyableError inline testid="status-error" message={state.statusError.message}
+            details={state.statusError.details} style={{ minWidth: 0 }} />
+        </span>
+      ) : (
+        <span style={styles.text} data-testid="status-text">
+          {busy && state.loading.text ? state.loading.text : state.status}
+        </span>
+      )}
       {/* Live compute readout (CPU / GPU / tasks) — click for per-worker detail
           + the full-dashboard link (the old standalone "Dask dashboard ↗"
           button folded into the popover). */}
@@ -87,6 +96,8 @@ const styles: Record<string, React.CSSProperties> = {
     userSelect: 'none',
   },
   text: { fontSize: 12, color: '#a6adc8', flex: 1 },
+  errorRow: { display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' },
+  errorGlyph: { color: '#f9e2af', flex: '0 0 auto', whiteSpace: 'pre' },
   spinner: {
     width: 12, height: 12, borderRadius: '50%', flexShrink: 0,
     border: '2px solid #45475a', borderTopColor: '#89b4fa',

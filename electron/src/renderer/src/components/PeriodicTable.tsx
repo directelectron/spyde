@@ -20,6 +20,7 @@
  * search uses the selected phase's non-trace elements only.
  */
 import React from 'react'
+import { CopyableError } from './CopyableError'
 import { createPortal } from 'react-dom'
 import type { SamplePhase } from '../kernel/SpyDEContext'
 import { useCifRecents, RecentCifs, fileName } from './CifRecents'
@@ -137,6 +138,7 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
 
   const [codResults, setCodResults] = React.useState<CodResult[]>([])
   const [codNote, setCodNote] = React.useState('')
+  const [codError, setCodError] = React.useState<{ message: string; details: string | null } | null>(null)
   const [searching, setSearching] = React.useState<string | null>(null)
   const { recents, remember } = useCifRecents()
   const act = (action: string, payload: Record<string, unknown>) =>
@@ -150,7 +152,8 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
     const onResults = (event: Event) => {
       const detail = (event as CustomEvent).detail as {
         window_id?: number; phase?: string
-        results?: CodResult[]; error?: string | null; elements?: string[]
+        results?: CodResult[]; error?: string | null; details?: string | null
+        elements?: string[]
       }
       if (detail.window_id != null && detail.window_id !== windowId) return
       // Only the phase that asked: a late reply for another must not replace
@@ -158,6 +161,7 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
       if (detail.phase !== searching) return
       const formula = (detail.elements ?? []).join('-')
       setCodResults(detail.results ?? [])
+      setCodError(detail.error ? { message: detail.error, details: detail.details ?? null } : null)
       setCodNote(detail.error ?? (detail.results?.length
         ? `${detail.results.length} structure(s) for ${formula}`
         : `No structures for ${formula} — COD matches the elements exactly.`))
@@ -300,7 +304,7 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
                 ? `Search COD for ${major.join('-')} structures`
                 : 'Give this phase a non-trace element first'}
               onClick={() => {
-                setSearching(selectedId); setCodResults([]); setCodNote('Searching COD…')
+                setSearching(selectedId); setCodResults([]); setCodError(null); setCodNote('Searching COD…')
                 act('cod_search', {})
               }}>Search COD</button>
             {phase && (
@@ -314,7 +318,10 @@ export function PeriodicTable({ windowId, phases, sendAction, onClose }: Props) 
             exclude={phase?.cifPath ? [phase.cifPath] : []} onPick={setStructure} />
           {searching === selectedId && (
             <div style={S.codBox} data-testid={`phase-${position}-cod-results`}>
-              {codNote && <div style={S.hint}>{codNote}</div>}
+              {codError && codError.message === codNote
+                ? <CopyableError testid="cod-error" message={codError.message}
+                    details={codError.details} style={S.hint} />
+                : codNote && <div style={S.hint}>{codNote}</div>}
               {codResults.map(result => (
                 <button key={result.id} data-testid={`cod-row-${result.id}`} style={S.codRow}
                   title={`COD ${result.id}`}

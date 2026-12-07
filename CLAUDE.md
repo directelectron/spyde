@@ -138,6 +138,7 @@ A Direct Electron `.csb` file is a **sparse event stream, not a frame stack** �
 
 ### Backend IPC / logging (`spyde/backend/`)
 - `ipc.py`: `emit()` / `emit_status` / `emit_error` / `emit_progress` — write JSON messages to stdout for the Electron main process to relay to the renderer.
+- `error_details.py`: SpyDE's `emit_error` — import this one, never de-shell's. It adds `details` (the handled exception's capped traceback + a versions block) so every error the renderer shows can be copied whole; the renderer shows any error through `CopyableError.tsx`.
 - `log_stream.py`: tags each log record with a subsystem `area` (`_area_for` / `_AREA_RULES`) and streams it to the renderer's Log panel (which has search + area filter).
 - `process_guard.py`: reaps orphaned Dask worker subprocesses on exit (Windows Job Object).
 

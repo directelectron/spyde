@@ -73,7 +73,8 @@ from spyde.actions.lifecycle import (
     bump_generation, is_current, run_on_worker, show_tree_node,
 )
 from de_shell.actions.wizard import WizardController
-from de_shell.ipc import emit, emit_error, emit_progress, emit_status
+from de_shell.ipc import emit, emit_progress, emit_status
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 

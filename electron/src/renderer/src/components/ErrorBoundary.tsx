@@ -13,6 +13,7 @@
  * SpyDEContext, above every boundary but the root one, so nothing is lost.
  */
 import React from 'react'
+import { CopyableError } from './CopyableError'
 
 interface Props {
   /** What failed, for the report: 'app', 'window 3', 'toolbar 3', 'dock'. */
@@ -88,7 +89,8 @@ export function PartFailed({ what, error, retry }: {
   return (
     <div data-testid="render-error" style={S.inline}>
       <span style={S.title}>{what} could not be drawn</span>
-      <span style={S.message}>{readable(error)}</span>
+      <CopyableError testid="render-error-message" message={readable(error)}
+        details={String(error?.stack ?? '')} messageStyle={S.message} />
       <span>The rest of SpyDE is still running. The error is saved for Help → Report a Problem.</span>
       <button data-testid="render-error-retry" style={S.button} onClick={retry}>Try again</button>
     </div>
@@ -101,7 +103,8 @@ export function AppFailed({ error, retry }: { error: Error; retry: () => void })
     <div data-testid="app-render-error" style={S.screen}>
       <div style={S.card}>
         <span style={S.title}>SpyDE's interface stopped on an error</span>
-        <span style={S.message}>{readable(error)}</span>
+        <CopyableError testid="app-render-error-message" message={readable(error)}
+          details={String(error?.stack ?? '')} messageStyle={S.message} />
         <span>
           Your data is still loaded in the analysis backend. Reloading the interface
           closes its windows; reopen the files to see them again. The error is saved

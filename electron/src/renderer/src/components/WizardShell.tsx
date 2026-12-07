@@ -9,6 +9,8 @@
  */
 import React from 'react'
 import { Dropdown } from './Dropdown'
+import { CopyableError } from './CopyableError'
+import type { ErrorInfo } from '../kernel/errorCopy'
 
 interface ShellProps {
   testid: string
@@ -20,6 +22,8 @@ interface ShellProps {
   closeTestid: string
   status: string
   statusTestid: string
+  /** When the status IS this error, the footer shows it copyable. */
+  statusError?: ErrorInfo | null
   children: React.ReactNode
   width?: number          // override the default box width (e.g. 2-column wizards)
 }
@@ -34,7 +38,7 @@ interface ShellProps {
 export const BetaContext = React.createContext(false)
 
 export function WizardShell({
-  testid, title, posStyle, onClose, closeTestid, status, statusTestid, children,
+  testid, title, posStyle, onClose, closeTestid, status, statusTestid, statusError, children,
   width,
 }: ShellProps) {
   const beta = React.useContext(BetaContext)
@@ -51,7 +55,14 @@ export function WizardShell({
         </div>
       )}
       {children}
-      {status && <div data-testid={statusTestid} style={S.status}>{status}</div>}
+      {status && (
+        <div data-testid={statusTestid} style={S.status}>
+          {statusError && statusError.message === status
+            ? <CopyableError testid={`${statusTestid}-error`} message={statusError.message}
+                details={statusError.details} messageStyle={{ color: '#f38ba8' }} />
+            : status}
+        </div>
+      )}
     </div>
   )
 }

@@ -7,6 +7,7 @@
  * until the user explicitly clicks through each step.
  */
 import React, { useEffect, useState } from 'react'
+import { CopyableError } from './CopyableError'
 
 const ACCENT = '#89b4fa'
 
@@ -123,7 +124,12 @@ function StatusPanel({ status, supported }: { status: UpdateStatus; supported: b
         </p>
       )
     case 'error':
-      return <p style={styles.error}>Update check failed: {status.message}</p>
+      return (
+        <div style={styles.error}>
+          <CopyableError testid="update-dialog-error"
+            message={`Update check failed: ${status.message}`} />
+        </div>
+      )
     default:
       return null
   }

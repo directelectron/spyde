@@ -24,7 +24,8 @@ import logging
 from dataclasses import dataclass
 
 import numpy as np
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error
 
 from spyde.actions.context import current_signal, src_plot_tree
 

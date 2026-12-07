@@ -17,7 +17,8 @@ import logging
 import numpy as np
 import hyperspy.api as hs
 
-from de_shell.ipc import emit, emit_status, emit_error
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree, current_signal as _current_signal
 from spyde.actions._common import reciprocal_radius as _reciprocal_radius
 
@@ -385,7 +386,8 @@ def om_generate_library(session, plot, payload) -> None:
         except Exception as e:
             emit_error(f"Generate Library failed: {e}")
             emit({"type": "om_library_ready", "window_id": getattr(src, "window_id", None),
-                  "ok": False, "error": str(e)})
+                  "ok": False, "error": str(e),
+                  "details": error_details(e)})
             log.exception("Generate Library failed")
 
     from spyde.actions.lifecycle import run_on_worker

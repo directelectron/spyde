@@ -21,7 +21,8 @@ import hyperspy.api as hs
 from hyperspy.signal import BaseSignal
 
 from de_shell import ipc
-from de_shell.ipc import emit, emit_status, emit_error
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
