@@ -165,11 +165,12 @@ function CloseConfirm({ workspace, windows, onCancel, onConfirm }: {
 export const WORKSPACE_STRIP_HEIGHT = 30
 
 // Folder tabs. The tab in front is the color of the window area it opens onto
-// (#11111b) and has no bottom edge, so it joins the area; it is lit by the
-// accent along its top and the brightest label. Tabs behind sit lower, on the
-// strip's own color, with the strip's bottom rule running under them, and
-// overlap a little — later tabs tuck behind earlier ones. Flat fills only: no
-// gradient or shadow, so nothing shades the strip unevenly.
+// (#11111b) and has no bottom edge, so it joins the area; it stands out by
+// being taller, in front, and carrying the brightest label, with no accent
+// stripe. Tabs behind sit lower, on the strip's own color, with the strip's
+// bottom rule running under them, and overlap a little — later tabs tuck behind
+// earlier ones. Flat fills only: no gradient or shadow, so nothing shades the
+// strip unevenly.
 const styles: Record<string, React.CSSProperties> = {
   strip: {
     position: 'relative',
@@ -198,8 +199,8 @@ const styles: Record<string, React.CSSProperties> = {
   tabFirst: { marginLeft: 0 },
   tabActive: {
     height: 27, zIndex: 50,
-    borderWidth: '2px 1px 0 1px',
-    borderColor: '#89b4fa #313244 transparent #313244',
+    borderWidth: '1px 1px 0 1px',
+    borderColor: '#313244 #313244 transparent #313244',
     background: '#11111b', color: '#cdd6f4',
   },
   name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
@@ -207,7 +208,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 10, lineHeight: '14px', padding: '0 5px', borderRadius: 7,
     background: '#2a2a3c', color: '#7f849c', flexShrink: 0,
   },
-  countActive: { background: '#313244', color: '#89b4fa' },
+  countActive: { background: '#313244', color: '#cdd6f4' },
   close: {
     width: 16, height: 16, padding: 0, border: 'none', borderRadius: 4,
     background: 'transparent', color: 'inherit', cursor: 'pointer',
@@ -221,7 +222,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   input: {
     width: 110, height: 18, fontSize: 12, color: '#cdd6f4',
-    background: '#11111b', border: '1px solid #89b4fa', borderRadius: 4,
+    background: '#11111b', border: '1px solid #585b70', borderRadius: 4,
     padding: '0 4px', outline: 'none',
   },
   backdrop: {
