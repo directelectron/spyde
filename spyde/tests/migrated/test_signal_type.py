@@ -58,6 +58,27 @@ class TestSignalType:
         finally:
             session.shutdown()
 
+    def test_ebsd_is_offered_and_recasts_to_kikuchipy(self, captured_messages, monkeypatch):
+        """EBSD Indexing and EBSD Strain are gated on signal type EBSD, so the
+        dropdown must offer it, or a scan loaded without that type has no way
+        to reach them."""
+        monkeypatch.setenv("SPYDE_NO_DASK", "1")
+        session = _make_session()
+        try:
+            s = hs.signals.Signal2D(np.zeros((3, 4, 16, 16), dtype=np.float32))
+            session._add_signal(s, source_path=None)
+            _settle(session)
+            info = _msgs(captured_messages, "signal_type_info")
+            assert "EBSD" in info[-1]["options"]
+
+            session._set_signal_type(session._plots[-1], "EBSD")
+            _settle(session)
+            root = session.signal_trees[-1].root
+            assert root.metadata.get_item("Signal.signal_type") == "EBSD"
+            assert type(root).__name__ in ("EBSD", "LazyEBSD")
+        finally:
+            session.shutdown()
+
     def test_set_empty_type_reverts_to_generic(self, captured_messages, monkeypatch):
         monkeypatch.setenv("SPYDE_NO_DASK", "1")
         session = _make_session()
