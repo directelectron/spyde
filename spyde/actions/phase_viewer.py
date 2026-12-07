@@ -572,16 +572,7 @@ class PhaseViewer:
     def _simulate_full(self, key):
         """The dynamical master pattern at *key* (kV, sample tilt), on the CPU.
         Slow: run off the main thread."""
-        import de_ebsd
-        from spyde.device_lock import accelerator_lock
-
-        device = _device()
-        crystal = de_ebsd.Crystal.from_cif(self.phase["cif_path"])
-        microscope = de_ebsd.Microscope(energy=key[0] * 1e3, sample_tilt=key[1])
-        simulator = de_ebsd.MasterPatternSimulator(
-            crystal, microscope, npx=FULL_NPX, dmin=FULL_DMIN, backend="bloch_prism")
-        with accelerator_lock(device):
-            return simulator.compute(device=device).to("cpu")
+        return simulate_master(self.phase["cif_path"], *key)
 
     def _compute_full(self) -> None:
         key = self._full_key()
@@ -720,6 +711,24 @@ def _device() -> str:
     import torch
 
     return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def simulate_master(cif_path: str, voltage_kv: float, sample_tilt: float):
+    """The dynamical master pattern of the structure in *cif_path* at
+    *voltage_kv*, for a sample tilted by *sample_tilt* degrees, returned on the
+    CPU. The tilt sets the surface normal the backscattered electrons leave
+    through. Slow: run off the main thread."""
+    import de_ebsd
+    from spyde.device_lock import accelerator_lock
+
+    device = _device()
+    crystal = de_ebsd.Crystal.from_cif(cif_path)
+    microscope = de_ebsd.Microscope(energy=float(voltage_kv) * 1e3,
+                                    sample_tilt=float(sample_tilt))
+    simulator = de_ebsd.MasterPatternSimulator(
+        crystal, microscope, npx=FULL_NPX, dmin=FULL_DMIN, backend="bloch_prism")
+    with accelerator_lock(device):
+        return simulator.compute(device=device).to("cpu")
 
 
 def _pc_fallback(signal) -> dict:

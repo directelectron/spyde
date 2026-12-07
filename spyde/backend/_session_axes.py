@@ -208,7 +208,6 @@ class AxesEditorMixin:
         if tree is None or field not in ("pc_x", "pc_y", "pc_z"):
             return
         from spyde.actions import pattern_center
-        from spyde.drawing.overlays import refresh_overlays_for
 
         try:
             value = float(payload.get("value"))
@@ -219,12 +218,7 @@ class AxesEditorMixin:
             self._emit_axes(tree)  # put the recorded value back in the row
             return
         pattern_center.write_tree(tree, {field: value})
-        refresh_overlays_for(tree)
-        self._emit_axes(tree)
-        # The EBSD Strain caret shows the same value; tell it the new one.
-        strain = getattr(tree, "_ebsd_strain", None)
-        if strain is not None:
-            strain.emit_setup()
+        pattern_center.changed(self, tree)
 
     def _show_pattern_center(self, plot, payload: dict) -> None:
         """Draw the pattern center on the displayed pattern, or take it off."""

@@ -100,7 +100,7 @@ class TestDock:
         tree = session.signal_trees[-1]
         row = _capture(lambda: session._emit_axes(tree))[-1]["pattern_center"]
         assert row == {"x": pytest.approx(0.5), "y": pytest.approx(0.5),
-                       "z": pytest.approx(0.55), "shown": False}
+                       "z": pytest.approx(0.55), "shown": False, "source": "file"}
 
     def test_other_signals_get_none(self):
         import hyperspy.api as hs

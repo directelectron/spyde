@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from spyde.data.synthetic import (
     atom_lattice,
+    ebsd_dynamical_patterns,
     ebsd_patterns,
     eds_si,
     eels_si,
@@ -29,5 +30,6 @@ from spyde.data.synthetic import (
     particle_movie,
 )
 
-__all__ = ["eels_si", "eds_si", "ebsd_patterns", "atom_lattice",
+__all__ = ["eels_si", "eds_si", "ebsd_patterns", "ebsd_dynamical_patterns",
+           "atom_lattice",
            "particle_movie", "ground_truth"]

@@ -613,11 +613,37 @@ class TestHarnessMixin:
         against a fixture of its own output."""
         from spyde.backend.heavy_imports import ensure_heavy_imports
         ensure_heavy_imports()   # see _load_test_data — don't race the prewarm
-        from spyde.data import ebsd_patterns
         p = payload or {}
-        s = ebsd_patterns(nav=tuple(p.get("nav", (16, 16))),
-                          detector=tuple(p.get("detector", (60, 60))))
+        if p.get("dynamical"):
+            s = self._dynamical_ebsd(p)
+        else:
+            from spyde.data import ebsd_patterns
+            s = ebsd_patterns(nav=tuple(p.get("nav", (16, 16))),
+                              detector=tuple(p.get("detector", (60, 60))))
         self._add_signal(s, source_path="test_data_ebsd")
+
+    @staticmethod
+    def _dynamical_ebsd(p: dict):
+        """A silver scan projected from its dynamical master pattern at the
+        center ``pc``, recording ``recorded_pc``, with the silver phase and its
+        structure on the sample, so the pattern center can be found from it."""
+        from pathlib import Path
+
+        from spyde.actions.composition import write_phases
+        from spyde.actions.phase_viewer import simulate_master
+        from spyde.data import ebsd_dynamical_patterns
+
+        cif = str(Path(__file__).parents[1] / "tests" / "Silver__0011135.cif")
+        master = simulate_master(cif, 20.0, 70.0)
+        s = ebsd_dynamical_patterns(
+            master, nav=tuple(p.get("nav", (8, 8))), detector=tuple(p.get("detector", (60, 60))),
+            pc=tuple(p.get("pc", (0.47, 0.33, 0.62))),
+            recorded_pc=tuple(p.get("recorded_pc", (0.49, 0.36, 0.6))))
+
+        class _Sample:
+            root = s
+        write_phases(_Sample, [{"id": "ag", "elements": ["Ag"], "cif_path": cif, "label": "Ag"}])
+        return s
 
     #: The calibrated SPED-Ag scan, taken straight from Zenodo rather than
     #: through ``pyxem.data.sped_ag()``.

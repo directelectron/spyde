@@ -70,13 +70,59 @@ def write(signal, values: dict) -> None:
             write_field(signal, "SEM", key, float(value))
 
 
-def write_tree(tree, values: dict) -> None:
-    """Record pattern-center fields on every node of *tree* that has one.
+#: Where a pattern center came from, as the dock and the indexing caret say it:
+#: recorded with the scan, typed or nudged in the app, fitted to the patterns,
+#: or no one's: de-ebsd's default, a guess to check.
+SOURCES = ("file", "edited", "found", "default")
+
+
+def write_tree(tree, values: dict, source: str = "edited") -> None:
+    """Record pattern-center fields on every node of *tree* that has one, and
+    that they came from *source* (one of :data:`SOURCES`).
 
     A binned node keeps the same shares, so one value holds for all of them."""
     for node in tree.walk():
         if has_pattern_center(node.signal):
             write(node.signal, values)
+    tree._pattern_center_source = source
+
+
+def source(tree, signal) -> str:
+    """Where *signal*'s pattern center came from: the last write to *tree*
+    in this session, else ``"file"`` when the scan records any of it and
+    ``"default"`` when it records none."""
+    written = getattr(tree, "_pattern_center_source", None)
+    if written in SOURCES:
+        return written
+    from de_ebsd.pipeline.ebsd.microscope import read_setup
+
+    sources = read_setup(signal).sources
+    return "default" if all(sources.get(key) == "default" for key in FIELDS) else "file"
+
+
+def changed(session, tree) -> None:
+    """Tell everything that shows *tree*'s pattern center that it moved: the
+    dock's row, the cross, the EBSD Strain caret and the EBSD Indexing caret's
+    bands, so all of them draw the one value."""
+    from spyde.drawing.overlays import refresh_overlays_for
+
+    refresh_overlays_for(tree)
+    emit_axes = getattr(session, "_emit_axes", None)
+    if emit_axes is not None:
+        emit_axes(tree)
+    strain = getattr(tree, "_ebsd_strain", None)
+    if strain is not None:
+        strain.emit_setup()
+    indexing = getattr(tree, "_ebsd_wizard", None)
+    if indexing is not None and getattr(indexing, "overlay", None) is not None:
+        center = read(tree.root)
+        if tuple(indexing.pc) != center:
+            indexing.pc = center
+            from spyde.actions.ebsd_overlay import set_ebsd_refine_params
+            from spyde.actions.lifecycle import run_on_worker
+
+            run_on_worker(session, lambda: set_ebsd_refine_params(
+                tree, indexing.overlay, pc=center), name="ebsd-pattern-center")
 
 
 def crop(source, cropped, columns: slice, rows: slice) -> None:
