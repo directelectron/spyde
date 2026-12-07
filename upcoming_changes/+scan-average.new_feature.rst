@@ -1,1 +1,0 @@
-Find Vectors can average each pattern with its 8 scan neighbors before detecting ("Average 3×3 scan positions"), which cut strain noise from 0.36 / 0.45 / 0.28 % to 0.14 / 0.17 / 0.10 % (εxx / εyy / εxy) on a BTO scan, at the cost of a strain map smoothed over 3 × 3 positions.

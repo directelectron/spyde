@@ -1,1 +1,0 @@
-Find Vectors and Center Zero Beam on a vectors window place the zero beam only from the scan positions where it clearly outshines every other disk, so the Bragg disks of a thick crystal no longer pull the centering plane (on a 128 × 128 BTO scan the beam was fitted to 0.1 px rms through 4001 such positions), and a pattern showing only the beam is now centered too.
