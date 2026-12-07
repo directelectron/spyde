@@ -3649,6 +3649,7 @@ name = "spyde"
 source = { editable = "." }
 dependencies = [
     { name = "anyplotlib" },
+    { name = "ase" },
     { name = "atomap" },
     { name = "bokeh" },
     { name = "dask" },
@@ -3677,6 +3678,7 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "sparse", version = "0.17.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "sparse", version = "0.19.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "spglib" },
     { name = "sympy", version = "1.13.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'win32'" },
     { name = "sympy", version = "1.14.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'win32'" },
     { name = "torch", version = "2.6.0+cu124", source = { registry = "https://download.pytorch.org/whl/cu124" }, marker = "sys_platform == 'win32'" },
@@ -3694,7 +3696,6 @@ doc = [
     { name = "sphinx-gallery" },
 ]
 tests = [
-    { name = "ase" },
     { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -3703,7 +3704,6 @@ tests = [
     { name = "pytest-split" },
     { name = "pytest-timeout" },
     { name = "setuptools-scm" },
-    { name = "spglib" },
     { name = "sphinx-gallery" },
     { name = "tifffile", version = "2025.5.10", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "tifffile", version = "2026.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
@@ -3713,7 +3713,7 @@ tests = [
 [package.metadata]
 requires-dist = [
     { name = "anyplotlib", specifier = ">=0.11.0" },
-    { name = "ase", marker = "extra == 'tests'" },
+    { name = "ase" },
     { name = "atomap", specifier = ">=0.4.1" },
     { name = "bokeh" },
     { name = "dask" },
@@ -3745,7 +3745,7 @@ requires-dist = [
     { name = "scipy" },
     { name = "setuptools-scm", marker = "extra == 'tests'" },
     { name = "sparse" },
-    { name = "spglib", marker = "extra == 'tests'" },
+    { name = "spglib" },
     { name = "sphinx", marker = "extra == 'doc'" },
     { name = "sphinx-design", marker = "extra == 'doc'" },
     { name = "sphinx-gallery", marker = "extra == 'doc'" },

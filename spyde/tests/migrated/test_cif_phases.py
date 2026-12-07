@@ -24,9 +24,6 @@ import types
 import numpy as np
 import pytest
 
-pytest.importorskip("ase", reason="quantem's crystal.py needs ase + spglib")
-pytest.importorskip("spglib", reason="quantem's crystal.py needs ase + spglib")
-
 from spyde.tests.migrated.conftest import close_session, make_session  # noqa: E402
 from spyde.tests.migrated.test_vector_orientation_om import (  # noqa: E402
     _make_vectors_tree, _signal_plot, _wait,
