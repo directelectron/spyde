@@ -164,7 +164,7 @@ def _pattern_plot(session):
 class TestTheCaret:
     def test_open_puts_a_five_by_five_reference_on_the_navigator(self, ebsd_session):
         plot = _pattern_plot(ebsd_session)
-        action.ebsd_strain_open(ebsd_session, plot, {})
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         wizard = plot.signal_tree._ebsd_strain
         assert wizard is not None and wizard.reference_selector is not None
         assert wizard.reference_selector.is_integrating
@@ -174,14 +174,14 @@ class TestTheCaret:
 
     def test_the_reference_area_resizes(self, ebsd_session):
         plot = _pattern_plot(ebsd_session)
-        action.ebsd_strain_open(ebsd_session, plot, {})
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         action.ebsd_strain_tune(ebsd_session, plot, {"reference_size": 3})
         assert len(plot.signal_tree._ebsd_strain.reference_points()) == 9
 
     def test_the_cross_is_on_the_recorded_pattern_center(self, ebsd_session):
         """Bruker's center: x from the left, y from the top of the screen."""
         plot = _pattern_plot(ebsd_session)
-        action.ebsd_strain_open(ebsd_session, plot, {})
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         cross = plot.signal_tree._ebsd_strain.cross((3, 3))
         horizontal, vertical = cross
         assert horizontal[:, 1].tolist() == [0.25 * 40 - 0.5] * 2
@@ -205,7 +205,7 @@ class TestTheCaret:
         errors = []
         monkeypatch.setattr(action, "emit_error", errors.append)
         plot = _pattern_plot(ebsd_session)
-        action.ebsd_strain_open(ebsd_session, plot, {})
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         assert getattr(plot.signal_tree, "_ebsd_strain", None) is None
         assert errors and "CUDA" in errors[0]
 
@@ -244,14 +244,14 @@ class TestTheCaret:
     def test_close_takes_the_reference_and_crosses_away(self, ebsd_session):
         plot = _pattern_plot(ebsd_session)
         tree = plot.signal_tree
-        action.ebsd_strain_open(ebsd_session, plot, {})
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         wizard = tree._ebsd_strain
         selectors_open = sum(len(s) for s in tree.navigator_plot_manager.navigation_selectors.values())
         action.ebsd_strain_close(ebsd_session, plot)
         assert tree._ebsd_strain is None and wizard.overlays == []
         selectors_closed = sum(len(s) for s in tree.navigator_plot_manager.navigation_selectors.values())
         assert selectors_closed == selectors_open - 1
-        action.ebsd_strain_open(ebsd_session, plot, {})
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         assert tree._ebsd_strain is not wizard
 
     def test_the_caret_is_told_the_recorded_geometry_and_edits_it(self, ebsd_session, monkeypatch):
@@ -260,7 +260,7 @@ class TestTheCaret:
         sent = []
         monkeypatch.setattr(action, "emit", sent.append)
         plot = _pattern_plot(ebsd_session)
-        action.ebsd_strain_open(ebsd_session, plot, {})
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         setup = next(m for m in sent if m.get("type") == "ebsd_strain_setup")
         assert (setup["pc_x"], setup["pc_y"], setup["pc_z"]) == (0.5, 0.25, 0.6)
         assert setup["window_id"] == plot.window_id
@@ -333,6 +333,20 @@ class TestARunEnds:
     def test_a_second_run_stops_the_first_and_closes_its_tree(self, ebsd_session, held):
         plot, release, entered, sent = held
         first = self._run(ebsd_session, plot, entered)
+        entered.clear()
+        second = self._run(ebsd_session, plot, entered)
+        release.set()
+        assert _wait(lambda: first not in ebsd_session.signal_trees)
+        assert _wait(lambda: len(list(second.walk())) == 9)
+        assert self._stopped(sent) == []
+
+    def test_a_run_from_a_reopened_caret_stops_the_first(self, ebsd_session, held):
+        """The first run outlives its caret; a caret opened since must still
+        stop it, or two fits run at once and the first reports to the second."""
+        plot, release, entered, sent = held
+        first = self._run(ebsd_session, plot, entered)
+        action.ebsd_strain_close(ebsd_session, plot)
+        action.ebsd_strain_open(ebsd_session, plot, {"fixed_pattern": False})
         entered.clear()
         second = self._run(ebsd_session, plot, entered)
         release.set()

@@ -1452,7 +1452,7 @@ class BaseSignalTree:
                      "_orientation_overlay"):
             if hasattr(self, attr):
                 setattr(self, attr, None)
-        for wiz_attr in ("_om_wizard", "_vom_wizard", "_ebsd_wizard",
+        for wiz_attr in ("_om_wizard", "_vom_wizard", "_ebsd_wizard", "_ebsd_strain",
                          "_seg_wizard", "_drift_wizard",
                          "_om_ipf_panel", "_vom_ipf_panel"):
             wiz = getattr(self, wiz_attr, None)
