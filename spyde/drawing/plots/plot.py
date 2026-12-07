@@ -565,29 +565,41 @@ class Plot:
             self._gpu_tile_backend = None
             return False
 
-    def _leave_tile_mode(self) -> None:
-        """Make the next frame bring its own tile band.
+    def _reset_tile_band(self, signal) -> None:
+        """Make the next frame, *signal*'s, bring its own tile band.
 
         Tile mode encodes pixels to 8 bits over a band it fixes from its first
         frame and then holds, so a contrast change only re-windows. Another
         node's frames can sit wholly outside that band: a detector binned 4 x 4
         is 16 times the root's counts, so every pixel clipped to the top code
-        and the binned node's display window drew them black. anyplotlib's
-        ``reset_tile_band`` (CSSFrancis/anyplotlib#89) clears the band and keeps
-        tile mode; without it, leaving tile mode is the only way to drop the
-        band."""
-        p2 = getattr(self, "_plot2d", None)
-        if p2 is None or not getattr(p2, "_tile_on", False):
-            return
-        reset = getattr(p2, "reset_tile_band", None)
-        if reset is not None:
-            reset()
+        and the binned node's display window drew them black.
+
+        A node whose frames are the same size keeps tile mode, so a zoomed-in
+        view keeps its detail tile, and only the band is cleared: the next
+        frame derives it again. A node of another size cannot keep the zoom,
+        and the tiling's size is only set on entry, so it leaves tile mode."""
+        plot2d = getattr(self, "_plot2d", None)
+        if plot2d is None or not getattr(plot2d, "_tile_on", False):
             return
         try:
-            p2._disable_tile()
-        except Exception as e:
-            logger.debug("leaving tile mode failed: %s", e)
-        self._gpu_tile_backend = None
+            frame_shape = tuple(int(size) for size in signal.axes_manager.signal_shape)[::-1]
+        except Exception:
+            frame_shape = None
+        tiled_shape = (getattr(plot2d, "_logical_h", None), getattr(plot2d, "_logical_w", None))
+        if frame_shape != tiled_shape:
+            try:
+                plot2d._disable_tile()
+            except Exception as error:
+                logger.debug("leaving tile mode failed: %s", error)
+            return
+        reset = getattr(plot2d, "reset_tile_band", None)
+        if reset is not None:
+            reset()
+        else:
+            # anyplotlib 0.11 has no reset_tile_band; an unset band is derived
+            # again from the next backend it is given (_ensure_tile_band).
+            plot2d._state["raw_min"] = None
+            plot2d._state["raw_max"] = None
 
     # ── Public display interface ───────────────────────────────────────────────
 
@@ -1708,7 +1720,7 @@ class Plot:
     def set_plot_state(self, signal) -> None:
         old_state = self.plot_state
         self.needs_auto_level = True
-        self._leave_tile_mode()
+        self._reset_tile_band(signal)
         # The displayed node is changing. The old node's frames go (a frame is
         # ~0 ms to rebuild from a resident block), but the readers and decoded
         # blocks of the NEW node's ancestor chain stay: a mapped or rebinned node
