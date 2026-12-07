@@ -33,6 +33,9 @@ log = logging.getLogger(__name__)
 # matcher call must serialise through this one global lock.
 PYXEM_LOCK = threading.RLock()
 
+# Held by a chunk for its whole CPU match (see _match_chunk).
+_CPU_CHUNK_LOCK = threading.Lock()
+
 from spyde.signals.orientation_map import (
     SpyDEOrientationMap, phase_to_dict,
 )
@@ -476,6 +479,26 @@ def _match_patterns_gpu(block, cache, integrated, r_tmpl, theta_tmpl,
     return rows.reshape(ny, nx, k, 4)
 
 
+def _limit_numba_threads() -> None:
+    """On a dask worker, run pyxem's parallel numba matcher on the worker's
+    own thread count, not every core of the machine.
+
+    Every CPU worker matches at once, and numba's default is all cores per
+    process: eight workers ran ~400 threads on 48 cores, which starved the GPU
+    lane's host thread (its chunks took 6x longer) and overran the cores the
+    cluster was sized to leave for the app. The setting is per calling thread."""
+    try:
+        from distributed import get_worker
+        threads = int(get_worker().state.nthreads)
+    except Exception:
+        return                      # not on a worker: keep numba's default
+    try:
+        import numba
+        numba.set_num_threads(max(1, min(threads, numba.config.NUMBA_NUM_THREADS)))
+    except Exception as e:
+        log.debug("[orientation] numba thread limit not applied: %s", e)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Chunk function (runs on workers)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -561,23 +584,28 @@ def _match_chunk(
                         "matching this chunk on the CPU", type(e).__name__, e)
     if rows is None:
         rows = np.empty((ny, nx, k, 4))
-        for iy in range(ny):
-            for ix in range(nx):
-                pattern = np.asarray(block[iy, ix], dtype=float)
-                with PYXEM_LOCK:        # serialise pyxem's numba matcher (not thread-safe)
-                    polar = _slice_radial_integrate(
-                        pattern, factors, factors_slice, slices, NR, NA, mean=True
-                    )
-                    polar = np.nan_to_num(polar ** gamma).T.astype(float)
-                    result = _mixed_matching_lib_to_polar(
-                        polar,
-                        integrated_templates=integrated,
-                        r_templates=r_tmpl,
-                        theta_templates=theta_tmpl,
-                        intensities_templates=int_templates,
-                        n_keep=None, frac_keep=1.0, n_best=k, transpose=False,
-                    )
-                rows[iy, ix] = np.atleast_2d(result)[:k]
+        # One chunk at a time per process, start to finish: two chunks taking
+        # turns pattern by pattern on PYXEM_LOCK both finish late, while in
+        # turn the second is simply next, its data already loaded.
+        with _CPU_CHUNK_LOCK:
+            _limit_numba_threads()
+            for iy in range(ny):
+                for ix in range(nx):
+                    pattern = np.asarray(block[iy, ix], dtype=float)
+                    with PYXEM_LOCK:        # serialise pyxem's numba matcher (not thread-safe)
+                        polar = _slice_radial_integrate(
+                            pattern, factors, factors_slice, slices, NR, NA, mean=True
+                        )
+                        polar = np.nan_to_num(polar ** gamma).T.astype(float)
+                        result = _mixed_matching_lib_to_polar(
+                            polar,
+                            integrated_templates=integrated,
+                            r_templates=r_tmpl,
+                            theta_templates=theta_tmpl,
+                            intensities_templates=int_templates,
+                            n_keep=None, frac_keep=1.0, n_best=k, transpose=False,
+                        )
+                    rows[iy, ix] = np.atleast_2d(result)[:k]
 
     lib = rows[..., 0].astype(int)
     if mask_idx is not None:
@@ -609,6 +637,83 @@ def _match_chunk(
             log.debug("live IPF preview shm write failed: %s", e)
 
     return out
+
+
+def _warm_chunk(chunk_fn, cache, sig_shape, dtype):
+    """Run ``chunk_fn`` once on a one-pattern block, on the path this worker
+    will take: numba compiles the CPU matcher (seconds, once per process), or
+    torch brings up CUDA and uploads the template library. A failure is left
+    for the real chunks to meet, which fall back or raise as they always do."""
+    rng = np.random.default_rng(0)
+    block = rng.random((1, 1) + tuple(sig_shape)).astype(dtype, copy=False)
+    try:
+        chunk_fn(block, cache)
+    except Exception as e:
+        log.debug("[orientation] matcher warmup failed: %s", e)
+    return True
+
+
+def _warm_workers(client, chunk_fn, cache_arg, sig_shape, dtype, stopped_flag,
+                  timeout_s: float = 180.0) -> bool:
+    """Warm every worker's matcher before any chunk is timed or placed.
+
+    Each worker otherwise pays its warmup inside its first chunk: the GPU lane
+    looks slow for its first chunk and the CPU workers sit compiling, which is
+    the slow start. Pinned to each worker so every process is warmed, run as
+    tasks so warmup happens on the task threads the chunks use. Returns False
+    when stopped."""
+    from spyde.compute_dispatch import reliable_sleep
+    try:
+        workers = list(client.scheduler_info(n_workers=-1)["workers"])
+    except Exception as e:
+        log.debug("[orientation] no worker list for warmup: %s", e)
+        return True
+    futures = [
+        client.submit(_warm_chunk, chunk_fn, cache_arg, tuple(sig_shape), dtype,
+                      workers=[address], allow_other_workers=False, pure=False)
+        for address in workers
+    ]
+    deadline = time.time() + timeout_s
+    try:
+        while not all(f.done() for f in futures):
+            if stopped_flag is not None and stopped_flag[0]:
+                return False
+            if time.time() > deadline:
+                log.warning("[orientation] matcher warmup still running after "
+                            "%.0f s; dispatching anyway", timeout_s)
+                break
+            reliable_sleep(0.05)
+    finally:
+        for f in futures:
+            try:
+                f.release()
+            except Exception as e:
+                log.debug("releasing a warmup future failed: %s", e)
+    return True
+
+
+# Nav side of a chunk: 256 patterns, one torch batch. Small enough that a CPU
+# worker finishes one in a few seconds, so the end of a run waits on at most
+# one short CPU chunk; a stored 32x32 chunk was 1024 patterns, ~30 s on a CPU
+# worker, while the GPU sat idle.
+_CHUNK_SIDE = 16
+
+
+def _nav_chunk_side(frame_pixels: int) -> int:
+    """Nav side of a chunk: ``_CHUNK_SIDE``, smaller for big frames so a chunk
+    stays inside a ~96 MB float32 budget."""
+    frame_mb = frame_pixels * 4 / 1e6
+    return int(min(_CHUNK_SIDE, max(4, np.sqrt(96.0 / max(frame_mb, 1e-3)))))
+
+
+def _split_chunks(chunks, target: int) -> tuple:
+    """Each chunk split into near-equal pieces of at most ``target``."""
+    out = []
+    for size in chunks:
+        pieces = max(1, -(-int(size) // int(target)))
+        base, extra = divmod(int(size), pieces)
+        out.extend(base + (1 if i < extra else 0) for i in range(pieces))
+    return tuple(out)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -664,20 +769,20 @@ def _do_compute_orientations(
     nav_shape = tuple(raw.shape[:nav_dim])
 
     # ── Chunked dask array: storage-aligned, no ghosts needed ────────────────
+    target = _nav_chunk_side(raw.shape[-2] * raw.shape[-1])
     if isinstance(raw, np.ndarray):
-        frame_mb = raw.shape[-2] * raw.shape[-1] * 4 / 1e6
-        target = max(4, int(np.sqrt(96.0 / max(frame_mb, 1e-3))))
         chunks = (min(target, nav_shape[0]), min(target, nav_shape[1])) \
             + raw.shape[nav_dim:]
         da_data = da.from_array(raw, chunks=chunks)
     else:
+        # Stored chunks are only ever SPLIT, never merged or shifted, so each
+        # chunk still reads exactly one stored chunk.
+        nav_chunks = tuple(_split_chunks(c, target) for c in raw.chunks[:nav_dim])
         sig_ok = all(len(c) == 1 for c in raw.chunks[nav_dim:])
-        if sig_ok:
+        if sig_ok and nav_chunks == tuple(raw.chunks[:nav_dim]):
             da_data = raw
         else:
-            da_data = raw.rechunk(
-                raw.chunks[:nav_dim] + tuple(raw.shape[nav_dim:])
-            )
+            da_data = raw.rechunk(nav_chunks + tuple(raw.shape[nav_dim:]))
 
     # ── Client / lanes (shared helpers; same env policy as find_vectors) ─────
     if client is None and signal_tree is not None:
@@ -739,10 +844,21 @@ def _do_compute_orientations(
             # matcher just starves the other workers of chunks.
             gpu_addrs, cpu_addrs = (split_workers_for_gpu(client)
                                     if gpu_matching_available() else ([], []))
+            if not _warm_workers(client, chunk_fn, cache_arg,
+                                 da_data.shape[nav_dim:], da_data.dtype, stopped_flag):
+                return None
             if gpu_addrs and cpu_addrs:
+                info = client.scheduler_info(n_workers=-1)["workers"]
+                gpu_threads = sum(int(info[a].get("nthreads", 1))
+                                  for a in gpu_addrs if a in info)
                 result4 = dispatch_chunks(
                     client, _build(cache_arg), nav_dim, gpu_addrs, cpu_addrs,
                     stopped_flag=stopped_flag, fill_value=0.0, label="orientation",
+                    # PYXEM_LOCK: a CPU worker matches one chunk at a time;
+                    # the second is its next chunk, already loaded.
+                    cpu_slots_per_worker=2,
+                    gpu_cap=max(1, gpu_threads),
+                    tail_to_gpu=True,
                 )
                 if result4 is None:
                     return None

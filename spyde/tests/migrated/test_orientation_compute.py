@@ -441,3 +441,20 @@ class TestPolarGeometry:
         expected = signal(0.06).calibration.get_slices2d(10, 36)
         for got, want in zip(other[:3], expected[:3]):
             np.testing.assert_array_equal(got, want)
+
+
+class TestChunking:
+
+    def test_split_chunks_only_splits(self):
+        """Stored chunks are split into near-equal pieces of at most the
+        target, never merged or shifted: every piece lies inside one stored
+        chunk."""
+        from spyde.actions.orientation_compute import _split_chunks
+        assert _split_chunks((32, 32, 32, 32), 16) == (16,) * 8
+        assert _split_chunks((10,), 16) == (10,)
+        assert _split_chunks((33, 7), 16) == (11, 11, 11, 7)
+        stored = (32, 20, 31)
+        pieces = _split_chunks(stored, 16)
+        assert sum(pieces) == sum(stored) and max(pieces) <= 16
+        edges = set(np.cumsum(pieces))
+        assert set(np.cumsum(stored)) <= edges
