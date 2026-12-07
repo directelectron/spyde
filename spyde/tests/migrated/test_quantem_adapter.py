@@ -13,9 +13,6 @@ import pytest
 
 from spyde.signals.diffraction_vectors import COL_KX, COL_KY, COL_INTENSITY
 
-pytest.importorskip("ase", reason="quantem's crystal.py needs ase + spglib")
-pytest.importorskip("spglib", reason="quantem's crystal.py needs ase + spglib")
-
 from spyde.actions.vector_orientation_quantem import (  # noqa: E402
     PEAK_FIELDS, PeaksAdapter, QUAT_CONVENTIONS, quantem_quats_to_orix,
 )
