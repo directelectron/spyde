@@ -51,6 +51,10 @@ def read(signal) -> tuple[float, float, float]:
     return tuple(float(values.get(key, defaults[key])) for key in FIELDS)
 
 
+#: What an edit :func:`valid` refuses is told.
+REFUSED = "The pattern center must be a finite number, and its distance (z) above zero"
+
+
 def valid(field: str, value: float) -> bool:
     """A value indexing can use: finite, and for ``pc_z``, the screen's
     distance, above zero."""

@@ -109,23 +109,45 @@ class EbsdStrainWizard(WizardController):
             screen_um=(columns * pixel, rows * pixel) if drifts else None,
             step_um=step if drifts else None)
 
-    def emit_setup(self) -> None:
-        """Tell the caret the geometry the scan records, and its scan step."""
+    def emit_setup(self, refused=()) -> None:
+        """Tell the caret the geometry the scan records, and its scan step;
+        *refused* names the fields of its last edit that were not written."""
         from de_ebsd.pipeline.ebsd.microscope import read_setup
 
         values = read_setup(self.signal).values
         emit({"type": "ebsd_strain_setup", "window_id": self.src_plot.window_id,
               **{key: float(values[key]) for key in GEOMETRY_FIELDS},
-              "step_um": _step_um(self.signal)})
+              "step_um": _step_um(self.signal), "refused": list(refused)})
 
     def set_geometry(self, payload: dict) -> None:
-        """Write the caret's geometry edits to the scan's metadata."""
-        from de_ebsd.pipeline.ebsd.microscope import microscope_of, write_field
+        """Write the geometry fields the caret edited to the scan's metadata.
 
-        microscope = microscope_of(self.signal)
-        for key in GEOMETRY_FIELDS:
-            if key in payload:
-                write_field(self.signal, microscope, key, float(payload[key]))
+        The caret sends only the fields edited in it, so a value changed
+        elsewhere since (Plot Control's pattern-center row, EBSD refinement)
+        is not put back. The pattern center is written as Plot Control writes
+        it, on every node of the scan and refused when indexing cannot use it;
+        both the dock and the caret are then told what was recorded."""
+        from de_ebsd.pipeline.ebsd.microscope import microscope_of, write_field
+        from spyde.actions import pattern_center
+
+        edited = {key: float(payload[key]) for key in GEOMETRY_FIELDS if key in payload}
+        if not edited:
+            return
+        refused = [key for key, value in edited.items()
+                   if key in pattern_center.FIELDS and not pattern_center.valid(key, value)]
+        if refused:
+            emit_error(pattern_center.REFUSED)
+        center = {key: value for key, value in edited.items()
+                  if key in pattern_center.FIELDS and key not in refused}
+        if center:
+            pattern_center.write_tree(self.tree, center)
+        if "sample_tilt" in edited:
+            write_field(self.signal, microscope_of(self.signal), "sample_tilt",
+                        edited["sample_tilt"])
+        emit_axes = getattr(self.session, "_emit_axes", None)
+        if emit_axes is not None:
+            emit_axes(self.tree)
+        self.emit_setup(refused)
 
     def reference_points(self) -> np.ndarray:
         """``(N, 2)`` (row, column) of the scan points the reference rectangle

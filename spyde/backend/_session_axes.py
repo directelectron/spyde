@@ -214,13 +214,16 @@ class AxesEditorMixin:
         except (TypeError, ValueError):
             return  # ignore non-numeric input mid-typing
         if not pattern_center.valid(field, value):
-            ipc.emit_error("The pattern center must be a finite number, and its "
-                       "distance (z) above zero")
+            ipc.emit_error(pattern_center.REFUSED)
             self._emit_axes(tree)  # put the recorded value back in the row
             return
         pattern_center.write_tree(tree, {field: value})
         refresh_overlays_for(tree)
         self._emit_axes(tree)
+        # The EBSD Strain caret shows the same value; tell it the new one.
+        strain = getattr(tree, "_ebsd_strain", None)
+        if strain is not None:
+            strain.emit_setup()
 
     def _show_pattern_center(self, plot, payload: dict) -> None:
         """Draw the pattern center on the displayed pattern, or take it off."""
