@@ -99,8 +99,11 @@ class TestTheCaretOnAVectorsWindow:
         from spyde.actions import center_zero_beam
         statuses = []
         monkeypatch.setattr(center_zero_beam, "emit_status", statuses.append)
+        from spyde.tests.migrated._async import wait_until
         self._run_centres_the_beam(beam_intensity=25.0)
-        assert any("stands out almost nowhere" in status for status in statuses)
+        # The status follows the new tree from the worker, so it can trail it.
+        assert wait_until(lambda: any("stands out almost nowhere" in status
+                                      for status in statuses), 10), statuses
 
     @staticmethod
     def _run_centres_the_beam(beam_intensity):
@@ -328,6 +331,33 @@ class TestOnlyWhereTheBeamStandsOut:
         guarded, beam = centring_shifts(vecs, (0.0, 0.0), 4.0, min_standout=1.5)
         assert np.isnan(beam[[1, 2]]).all()
         assert np.allclose(guarded, -truth, atol=1e-4)
+
+    def test_a_few_strays_do_not_throw_out_the_plane(self):
+        """Strays pull the first plane off the beam, so every residual shares
+        an offset; measured from zero, that offset threw out the good points
+        too, and at a few percent strays no plane was left to apply."""
+        from spyde.actions.vectors_center import _plane_without_outliers
+        rows, columns = np.mgrid[0:40, 0:25]
+        plane = 0.5 + 0.02 * columns - 0.03 * rows
+        values = plane + np.random.default_rng(0).normal(0.0, 0.1, plane.shape)
+        strays = np.random.default_rng(1).choice(values.size, 35, replace=False)
+        values.flat[strays] += 30.0
+        assert np.abs(_plane_without_outliers(values) - plane).max() < 0.05
+
+    def test_corners_where_the_beam_never_stands_out_place_no_plane(self):
+        """With corners only, the plane goes through the corners alone, so a
+        beam that stands out only in the middle of the scan places nothing."""
+        import types
+        from spyde.actions.vectors_center import center_on_beam
+        clean, truth = _vectors(ny=6, nx=6)
+        vecs = self._with_brighter_pairs(clean, truth, rows_with_pairs=(0, 1, 4, 5))
+        axes = [types.SimpleNamespace(scale=0.5, offset=-16.0, units="1/nm", name=name, size=64)
+                for name in ("kx", "ky")]
+        centered, _shift, found = center_on_beam(vecs, axes, 8, corner_fraction=0.05,
+                                                 min_standout=1.5)
+        assert centered is None and found == 0
+        _centered, _shift, found = center_on_beam(vecs, axes, 8, min_standout=1.5)
+        assert found == 12, "the middle rows still place the beam over the whole scan"
 
     def test_a_beam_with_no_other_disk_stands_out(self):
         from spyde.actions.vectors_center import beam_standout

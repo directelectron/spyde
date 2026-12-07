@@ -229,33 +229,33 @@ def attach_vector_overlay(vecs, tree, *, color="#ff3030", name="found_vectors",
 
 # ── the Find Vectors tuning preview ──────────────────────────────────────────
 
-def _blurred_centre_frame(window, centre, sigma: float,
+def _blurred_center_frame(window, center, sigma: float,
                           scan_average: bool = False) -> np.ndarray:
-    """The centre frame of a navigation window, averaged with its 8 scan
+    """The center frame of a navigation window, averaged with its 8 scan
     neighbors and/or Gaussian-blurred over the two innermost navigation axes.
 
     That is the batch's order and blur: the 3 x 3 average first
     (``find_vectors.chunk.average_scan_neighbors``), then ``(sigma, sigma, 0,
     0)`` over a scan, with any leading axis (a 5-D stack's time index) held at
-    the requested position rather than blurred across. ``centre`` is None when
+    the requested position rather than blurred across. ``center`` is None when
     there is nothing to apply and the recipe handed over one frame instead of a
     window."""
     window = np.asarray(window, dtype=np.float32)
-    if centre is None:
+    if center is None:
         return window
-    centre = tuple(int(v) for v in centre)
-    while len(centre) > 2:
-        window = window[centre[0]]
-        centre = centre[1:]
+    center = tuple(int(v) for v in center)
+    while len(center) > 2:
+        window = window[center[0]]
+        center = center[1:]
     # The average is over a scan's two axes; a line of patterns has one.
-    if scan_average and len(centre) == 2 and window.ndim > 2:
+    if scan_average and len(center) == 2 and window.ndim > 2:
         from spyde.actions.find_vectors.chunk import average_scan_neighbors
-        window = average_scan_neighbors(window, len(centre))
+        window = average_scan_neighbors(window, len(center))
     if sigma > 0 and window.ndim > 2:
         from scipy.ndimage import gaussian_filter
-        spread = (sigma,) * len(centre) + (0,) * (window.ndim - len(centre))
+        spread = (sigma,) * len(center) + (0,) * (window.ndim - len(center))
         window = gaussian_filter(window, sigma=spread)
-    for position in centre:
+    for position in center:
         window = window[position]
     return window
 
@@ -291,7 +291,7 @@ def find_vectors_preview(window, centre=None, *, params: dict, sigma: float,
     that one frame."""
     from spyde.actions.find_vectors import _find_peaks_single_frame
 
-    frame = _blurred_centre_frame(window, centre, float(sigma), bool(scan_average))
+    frame = _blurred_center_frame(window, centre, float(sigma), bool(scan_average))
     if show_transform:
         peaks, response = _find_peaks_single_frame(
             frame, params, beamstop_mask=beamstop_mask, with_response=True)

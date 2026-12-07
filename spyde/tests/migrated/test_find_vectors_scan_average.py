@@ -14,7 +14,7 @@ import hyperspy.api as hs
 from scipy.ndimage import uniform_filter
 
 from spyde.actions.find_vectors.chunk import average_scan_neighbors, trim_ghost
-from spyde.actions.vector_overlay import _blurred_centre_frame, _preview_depth
+from spyde.actions.vector_overlay import _blurred_center_frame, _preview_depth
 
 
 def _scan(shape=(9, 11, 6, 7), seed=0):
@@ -47,7 +47,7 @@ class TestScanAverage:
 
     def test_the_preview_frame_is_the_batch_frame(self):
         """The preview gets the window around the crosshair, clipped at the
-        scan edges; its centre frame must equal the batch's averaged frame,
+        scan edges; its center frame must equal the batch's averaged frame,
         corners included."""
         data = _scan()
         expected = _whole_scan_average(data)
@@ -55,7 +55,7 @@ class TestScanAverage:
         for iy, ix in ((0, 0), (0, 5), (4, 5), (ny - 1, nx - 1)):
             y0, x0 = max(iy - 1, 0), max(ix - 1, 0)
             window = data[y0:iy + 2, x0:ix + 2]
-            frame = _blurred_centre_frame(window, (iy - y0, ix - x0), 0.0, scan_average=True)
+            frame = _blurred_center_frame(window, (iy - y0, ix - x0), 0.0, scan_average=True)
             np.testing.assert_allclose(frame, expected[iy, ix], rtol=1e-6)
 
     def test_the_preview_reads_a_neighbourhood_only_when_averaging(self):
@@ -137,5 +137,5 @@ class TestALineOfPatterns:
         """The average is over a scan's two axes: on a line of patterns the
         preview shows the frame itself rather than failing."""
         window = _scan((5, 6, 7))
-        frame = _blurred_centre_frame(window, (2,), 0.0, scan_average=True)
+        frame = _blurred_center_frame(window, (2,), 0.0, scan_average=True)
         np.testing.assert_array_equal(frame, window[2])

@@ -147,10 +147,17 @@ def _plane_without_outliers(values: np.ndarray) -> np.ndarray:
     finite = np.isfinite(residual)
     if finite.sum() < 4:
         return first
-    spread = 1.4826 * np.median(np.abs(residual[finite] - np.median(residual[finite])))
+    # Measured from the typical residual, not from zero: the outliers pull the
+    # first plane off the inliers, so the inliers' residuals share an offset.
+    typical = np.median(residual[finite])
+    distance = np.abs(residual - typical)
+    spread = 1.4826 * np.median(distance[finite])
     if spread <= 0:
         return first
-    return fit_plane(np.where(np.abs(residual) <= 3.0 * spread, values, np.nan))
+    kept = distance <= 3.0 * spread
+    if kept.sum() < 3:
+        return first
+    return fit_plane(np.where(kept, values, np.nan))
 
 
 def centring_shifts(vecs, centre_xy, half_width, plane: bool = True,
@@ -261,8 +268,9 @@ def center_on_beam(vecs, sig_axes, half_width_px: int = 0, plane: bool = True,
     *corner_fraction* fits the plane through the scan corners alone and
     *min_standout* only through the positions where the beam stands out (see
     ``centring_shifts``).
-    Returns ``(centered, shift, found)`` — *found* is how many scan positions
-    placed the beam; with none, *centered* is None."""
+    Returns ``(centered, shift, found)`` — *found* is how many of the
+    positions the plane is fitted through placed the beam (only the corners,
+    given a *corner_fraction*); with none, *centered* is None."""
     center = detector_center(sig_axes)
     scale = abs(float(sig_axes[0].scale))
     half = (half_width_px if half_width_px > 0
@@ -270,7 +278,11 @@ def center_on_beam(vecs, sig_axes, half_width_px: int = 0, plane: bool = True,
     centered, shift, beam = center_vectors(vecs, center, half, plane=plane,
                                           corner_fraction=corner_fraction,
                                           min_standout=min_standout)
-    found = int(np.isfinite(beam[..., 0]).sum())
+    placed = np.isfinite(beam[..., 0])
+    if corner_fraction is not None:
+        from spyde.corners import corner_mask
+        placed &= ~corner_mask(placed.shape, corner_fraction)
+    found = int(placed.sum())
     if found == 0:
         return None, shift, 0
     return with_origin_at(centered, center, sig_axes), shift, found
