@@ -102,6 +102,9 @@ class _NavPainter:
                     plot.paint_pass(None)
                 except Exception as e:
                     logger.debug("overlay paint failed: %s", e)
+            # Not holding the last batch while waiting: a closed plot would stay
+            # alive, with its data, until the next frame painted anywhere.
+            jobs = overlay_only = plot = data = None
 
 
 # One painter for the whole process — the single serial lane nav frames paint on.
