@@ -363,6 +363,8 @@ RUNTIME_EXEMPT: dict[str, str] = {
     "om":     "needs a .cif and a generated template library",
     "vom":    "needs diffraction vectors AND a template library",
     "ebsd":   "needs a simulated EBSD master pattern + dictionary",
+    "ebsd_strain": "opening needs a CUDA GPU with CuPy; wiring covered by "
+                   "test_ebsd_strain.py",
     "strain": "needs a Find-Vectors result on the tree",
     "drift":  "needs an in-situ movie; covered by test_drift_wizard.py",
     "fit":    "needs a 1-D spectrum image; covered by test_fit_action.py",
