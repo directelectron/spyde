@@ -93,6 +93,48 @@ def polar_radial_range(signal, radial_range) -> tuple[float, float]:
     return float(radial_range[0]) * factor, float(radial_range[1]) * factor
 
 
+_POLAR_GEOMETRY: "OrderedDict" = None
+_POLAR_GEOMETRY_SIZE = 4
+
+
+def _polar_geometry_key(signal, npt_rad, npt_azim):
+    """What ``calibration.get_slices2d`` depends on: the signal axes' pixel
+    positions and the detector's affine transformation."""
+    import hashlib
+    digest = hashlib.blake2b(digest_size=16)
+    for axis in signal.axes_manager.signal_axes:
+        digest.update(np.ascontiguousarray(axis.axis, dtype=np.float64).tobytes())
+        digest.update(b"|")
+    affine = signal.metadata.get_item("General.affine_transformation")
+    digest.update(repr(None if affine is None else np.asarray(affine).tolist()).encode())
+    return digest.hexdigest(), int(npt_rad), int(npt_azim)
+
+
+def polar_geometry(signal, npt_rad, npt_azim):
+    """``signal.calibration.get_slices2d(npt_rad, npt_azim)``, remembered per
+    detector geometry.
+
+    pyxem builds it in Python, polygon by polygon: 15 s for a 256x256 detector,
+    and every library, refine overlay and map compute on the same scan needs
+    the same one. Callers only read the arrays.
+    """
+    global _POLAR_GEOMETRY
+    from collections import OrderedDict
+    key = _polar_geometry_key(signal, npt_rad, npt_azim)
+    with PYXEM_LOCK:        # pyxem's geometry build is not thread-safe
+        if _POLAR_GEOMETRY is None:
+            _POLAR_GEOMETRY = OrderedDict()
+        hit = _POLAR_GEOMETRY.get(key)
+        if hit is not None:
+            _POLAR_GEOMETRY.move_to_end(key)
+            return hit
+        geometry = signal.calibration.get_slices2d(npt_rad, npt_azim)
+        _POLAR_GEOMETRY[key] = geometry
+        while len(_POLAR_GEOMETRY) > _POLAR_GEOMETRY_SIZE:
+            _POLAR_GEOMETRY.popitem(last=False)
+        return geometry
+
+
 def build_matching_cache(signal, sim) -> dict:
     """
     Pre-compute polar slices and templates (geometry- and library-dependent
@@ -103,9 +145,8 @@ def build_matching_cache(signal, sim) -> dict:
     )
 
     NR, NA = 100, 360
-    with PYXEM_LOCK:        # pyxem geometry + template build is not thread-safe
-        slices, factors, factors_slice, radial_range = \
-            signal.calibration.get_slices2d(NR, NA)
+    slices, factors, factors_slice, radial_range = polar_geometry(signal, NR, NA)
+    with PYXEM_LOCK:        # pyxem template build is not thread-safe
 
         # The radial range comes back in whatever unit the detector axes are
         # labelled, and the templates below are in Å⁻¹. Convert, or every ring
