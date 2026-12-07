@@ -14,9 +14,13 @@ import { S } from './WizardShell'
 
 type SendAction = (action: string, payload?: Record<string, unknown>, windowId?: number) => void
 
+// One empty list for every window without a composition, so a caller's effect
+// that depends on the phases does not run on every render.
+const NO_PHASES: SamplePhase[] = []
+
 export function useSamplePhases(windowId: number): SamplePhase[] {
   const { state } = useSpyDE()
-  return state.composition.get(windowId)?.phases ?? []
+  return state.composition.get(windowId)?.phases ?? NO_PHASES
 }
 
 /** The structure files of the phases that have one, in phase order. */
