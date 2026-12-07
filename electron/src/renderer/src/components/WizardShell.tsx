@@ -330,9 +330,6 @@ export const S: Record<string, React.CSSProperties> = {
   primary: { background: '#89b4fa', color: '#11111b', border: 'none', borderRadius: 5, padding: '6px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer', alignSelf: 'flex-start' },
   primaryBusy: { background: '#45475a', color: '#a6adc8', cursor: 'progress' },
   status: { fontSize: 10, color: '#a6adc8', borderTop: '1px solid #313244', paddingTop: 4 },
-  cifList: { display: 'flex', flexDirection: 'column', gap: 2 },
-  cifRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, background: '#11111b', borderRadius: 4, padding: '2px 6px' },
-  cifName: { fontSize: 10, color: '#cdd6f4', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   modalBackdrop: {
     position: 'fixed', inset: 0, zIndex: 9500, padding: 24,
     background: 'rgba(17,17,27,0.6)',
