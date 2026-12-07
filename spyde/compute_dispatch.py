@@ -167,6 +167,9 @@ def dispatch_chunks(
     assemble=None,
     cap=None,
     on_start=None,
+    cpu_slots_per_worker=None,
+    gpu_cap=None,
+    tail_to_gpu: bool = False,
 ):
     """
     Compute `result_array` (a dask array with nav dims leading) chunk by
@@ -218,6 +221,23 @@ def dispatch_chunks(
         that keeps computing for another half second is exactly the "every drag
         tick stacks another dataset pass" pathology, only smaller.  Batch
         callers can ignore it and use ``stopped_flag`` alone.
+    cpu_slots_per_worker : int | None
+        How many chunks a CPU-lane worker really runs at once, when that is not
+        its thread count: a chunk function that serialises inside a worker
+        process runs one chunk at a time however many threads the worker has.
+        The CPU window becomes this times the CPU workers. Without it, chunks
+        queue on the CPU workers that the GPU lane would have finished first.
+    gpu_cap : int | None
+        In-flight window of the GPU lane, in place of the default
+        ``2 * threads + 2``. A window no deeper than the GPU worker's threads
+        leaves no chunk QUEUED there, and a queued chunk is what an idle CPU
+        worker steals (the lane placement is loose) and then runs slowly.
+    tail_to_gpu : bool
+        Hand the end of the run to the GPU lane: a chunk goes to the CPU lane
+        only while the GPU lane would take longer to finish everything left
+        than a CPU chunk takes. Both are measured as the run goes (GPU: the gap
+        between its completions; CPU: a chunk's submit-to-done time). Without
+        it the last CPU chunks finish long after the GPU has gone idle.
     on_chunk_done : callable(nav_slices, chunk_result) | None
         Called from the Dask done-callback thread as each chunk lands, with
         the chunk's GLOBAL nav slice (a tuple of slices into the full nav
@@ -272,21 +292,27 @@ def dispatch_chunks(
     # GPU lane gets a deeper window (chunks overlap loads/transfers/kernels on
     # per-thread streams); CPU margin stays small — every in-flight chunk pins
     # its inputs on a worker and over-prefetching pushes workers into spill.
+    def _pinned_cpu_cap(addrs, threads):
+        if cpu_slots_per_worker is not None:
+            return max(1, int(cpu_slots_per_worker) * len(addrs))
+        return max(2, threads + 2)
+
     if cap is not None:
         cpu_cap = max(1, int(cap))
     elif unpinned:
         cpu_cap = max(4, cpu_threads // 2)
     else:
-        cpu_cap = max(2, cpu_threads + 2)
+        cpu_cap = _pinned_cpu_cap(cpu_addrs, cpu_threads)
     caps = {
-        "gpu": max(2, 2 * gpu_threads + 2),
+        "gpu": max(1, int(gpu_cap)) if gpu_cap is not None
+        else max(2, 2 * gpu_threads + 2),
         "cpu": cpu_cap,
     }
     # _lane_cap halves THIS number under memory pressure. For a pinned lane it
     # is the lane's thread count (the natural sizing); the unpinned lane has no
     # thread-based sizing, so feed it the window itself and hot => window/2.
     lane_threads = {"gpu": gpu_threads,
-                    "cpu": cpu_cap if unpinned else cpu_threads}
+                    "cpu": cpu_cap if unpinned or cpu_slots_per_worker else cpu_threads}
     lanes = {"gpu": list(gpu_addrs), "cpu": list(cpu_addrs)}
 
     # Banded (2-row) submission order: vertical ghost-zone neighbours stay
@@ -320,7 +346,19 @@ def dispatch_chunks(
              # filling immediately, so that regression matters as much as the
              # total. Priming keeps the fast first paint and still costs only
              # two submits.
-             "primed": False}
+             "primed": False,
+             # tail_to_gpu's measurements (seconds; None until measured).
+             "gpu_gap": None, "gpu_last_done": None, "cpu_latency": None}
+
+    def _cpu_lane_worthwhile():
+        """tail_to_gpu: is one more CPU chunk done before the GPU lane would
+        finish everything that is left? Unmeasured lanes say yes."""
+        gap, latency = state["gpu_gap"], state["cpu_latency"]
+        if not tail_to_gpu or gap is None or latency is None:
+            return True
+        if outstanding["gpu"] == 0:
+            return True     # nothing on the GPU lane would pull the rest
+        return (len(pending) + outstanding["gpu"]) * gap > latency
 
     def _submit_next(lane):
         """Top up `lane` with a batch of pending chunks (lock held).
@@ -379,6 +417,11 @@ def dispatch_chunks(
             state["primed"] = True
         else:
             n = min(submit_batch, len(pending), lane_cap - outstanding[lane])
+            if lane == "cpu" and n > 0 and not _cpu_lane_worthwhile():
+                return
+            if lane == "cpu" and tail_to_gpu and state["cpu_latency"] is not None:
+                # One at a time, so the rule is asked again for each chunk.
+                n = min(n, 1)
         if n <= 0:
             return
         idxs = [pending.popleft() for _ in range(n)]
@@ -410,14 +453,33 @@ def dispatch_chunks(
             )
         if not isinstance(futs, (list, tuple)):
             futs = [futs]          # a 1-element submit can come back bare
+        submitted = time.time()
         for i, fut in zip(idxs, futs):
             futures.add(fut)
             outstanding[lane] += 1
             fut.add_done_callback(
-                functools.partial(_on_chunk_future_done, idx=i, lane=lane)
+                functools.partial(_on_chunk_future_done, idx=i, lane=lane,
+                                  submitted=submitted)
             )
 
-    def _on_chunk_future_done(fut, idx, lane):
+    def _measure(lane, submitted, now):
+        """tail_to_gpu's running estimates (lock held). The GPU gap is only
+        measured while the lane is busy, so idle time does not count as
+        work; an average over the last few keeps a slow first chunk from
+        steering the end of the run."""
+        if lane == "gpu":
+            last = state["gpu_last_done"]
+            state["gpu_last_done"] = now
+            if last is not None and outstanding["gpu"] > 0:
+                gap = now - last
+                state["gpu_gap"] = gap if state["gpu_gap"] is None \
+                    else 0.7 * state["gpu_gap"] + 0.3 * gap
+        else:
+            latency = now - submitted
+            state["cpu_latency"] = latency if state["cpu_latency"] is None \
+                else 0.7 * state["cpu_latency"] + 0.3 * latency
+
+    def _on_chunk_future_done(fut, idx, lane, submitted=None):
         # An exception escaping this callback would strand the dispatcher
         # in an infinite wait — catch everything and convert to an error.
         try:
@@ -452,6 +514,8 @@ def dispatch_chunks(
             state["completed"] += 1
             state["last_progress"] = time.time()
             state["lane_done"][lane] += 1
+            if tail_to_gpu and submitted is not None:
+                _measure(lane, submitted, state["last_progress"])
             try:
                 _submit_next(lane)
             except Exception as exc:
@@ -551,8 +615,9 @@ def dispatch_chunks(
                                 int(w_info[a].get("nthreads", 1))
                                 for a in new_cpu if a in w_info
                             )
-                            lane_threads["cpu"] = new_cpu_threads
-                            caps["cpu"] = max(2, new_cpu_threads + 2)
+                            caps["cpu"] = _pinned_cpu_cap(new_cpu, new_cpu_threads)
+                            lane_threads["cpu"] = (caps["cpu"] if cpu_slots_per_worker
+                                                   else new_cpu_threads)
                             log.debug(
                                 "[%s] dispatcher lanes refreshed: GPU=%d CPU=%d workers",
                                 label, len(new_gpu), len(new_cpu),
