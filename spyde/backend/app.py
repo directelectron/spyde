@@ -182,7 +182,10 @@ async def _main() -> None:
     from spyde.backend.heavy_imports import prewarm_torch_cuda
     prewarm_torch_cuda()
 
-    emit({"type": "ready"})
+    # The versions ride on `ready` so an error raised in the interface itself
+    # can be copied with them too.
+    from spyde.backend.error_details import versions_text
+    emit({"type": "ready", "versions": versions_text()})
 
     loop = asyncio.get_event_loop()
     # Let the plot poller marshal result-applies onto this (main) thread.
@@ -206,7 +209,7 @@ async def _main() -> None:
             else:
                 log.warning("[backend] unknown message type: %s", msg_type)
         except Exception as e:
-            from de_shell.ipc import emit_error
+            from spyde.backend.error_details import emit_error
             emit_error(str(e))
 
     session.shutdown()

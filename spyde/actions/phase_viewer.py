@@ -52,7 +52,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from de_shell.ipc import emit, emit_error, emit_progress, emit_status
+from de_shell.ipc import emit, emit_progress, emit_status
+from spyde.backend.error_details import emit_error
 from spyde.actions.composition import _sample, phase_label
 from spyde.actions.diffraction_spots import (
     choose_labels, indexed_reflections, indexed_spots, miller_label,
@@ -462,7 +463,7 @@ class PhaseViewer:
 
         def failed(error):
             self._painting = False
-            log.debug("repainting the detector failed: %s", error)
+            emit_error(f"Could not redraw the detector pattern: {error}")
 
         run_on_worker(self.session, lambda: self.detector_frame(rotation, view),
                       name="phase-viewer-detector", on_done=painted, on_error=failed)

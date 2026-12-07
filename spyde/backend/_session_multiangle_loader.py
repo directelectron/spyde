@@ -103,7 +103,8 @@ from typing import Any
 import numpy as np
 
 from de_shell import ipc
-from de_shell.ipc import emit_error, emit_status
+from de_shell.ipc import emit_status
+from spyde.backend.error_details import emit_error
 
 from spyde.actions.lifecycle import bump_generation, is_current, run_on_worker
 from spyde.backend._session_files import (

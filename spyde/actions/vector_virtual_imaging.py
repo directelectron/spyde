@@ -322,7 +322,7 @@ def add_vector_virtual_image(ctx, action_name: str = "Add Vector Virtual Image",
     if getattr(getattr(plot, "signal_tree", None), "diffraction_vectors", None) is None:
         # Find Vectors may still be attaching (its batch finalizes on a worker
         # thread) — wait it out and re-dispatch instead of erroring in the gap.
-        from de_shell.ipc import emit_error
+        from spyde.backend.error_details import emit_error
         from spyde.actions.lifecycle import wait_for_vectors
         if wait_for_vectors(session, plot,
                             lambda: add_vector_virtual_image(

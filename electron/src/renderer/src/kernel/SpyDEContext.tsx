@@ -12,6 +12,8 @@ import type {
   ShellState, ShellAction, LogEntry, SubItem, EnvPhase, EnvSetupState,
 } from '@de/shell-renderer'
 import { asPlotAppMessage } from './protocol'
+import { setBackendVersions } from './errorCopy'
+import { CopyableError } from '../components/CopyableError'
 import type { ReportDocState, ReportCell, PhaseSetupMessage } from './protocol'
 import {
   WINDOW_DRAG_MIME, FIGURE_DRAG_MIME, stashWindowDrag, stashMemberDrag,
@@ -326,6 +328,9 @@ interface State extends ShellState {
   windowWorkspace: Map<number, number>
   // The window each workspace had focused, restored when it is shown again.
   workspaceActiveWindow: Map<number, number | null>
+  // The error the status line is showing, with its details for the Copy button.
+  // It belongs to that status text only: once the status moves on, it is stale.
+  statusError: { status: string; message: string; details: string | null } | null
 }
 
 /** The workspace a window belongs to — the active one until the backend says. */
@@ -366,6 +371,7 @@ export interface NavShapePrompt {
 type Action =
   | ShellAction
   | { type: 'READY'; dashboardUrl?: string }
+  | { type: 'ERROR'; text: string; details?: string | null }
   | { type: 'FIGURE'; windowId: number; figId: string; fileUrl: string | null; title: string; isNavigator: boolean; aspect?: number; view?: string; viewLabel?: string; viewKind?: string; strainComponents?: string[] }
   | { type: 'WINDOW_TITLE'; windowId: number; title: string }
   | { type: 'TOOLBAR_CONFIG'; windowId: number; plotId: number; actions: ToolbarAction[] }
@@ -492,6 +498,14 @@ function spydeReducer(state: State, action: Action): State {
   const workspaceResult = workspaceReducer(state, action)
   if (workspaceResult !== null) return workspaceResult
   switch (action.type) {
+    case 'ERROR': {
+      const status = `⚠ ${action.text}`
+      return {
+        ...state, status,
+        statusError: { status, message: action.text, details: action.details ?? null },
+      }
+    }
+
     case 'READY':
       return {
         ...state,
@@ -955,6 +969,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
     nextWorkspaceId: 2,
     windowWorkspace: new Map(),
     workspaceActiveWindow: new Map(),
+    statusError: null,
   })
 
   // The figure bridge — iframe registry, state retention and replay — now lives
@@ -1093,7 +1108,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
         .then((result) => {
           if (result.ok) dispatch({ type: 'STATUS', text: `Saved ${result.path}` })
           else if (!result.canceled) {
-            dispatch({ type: 'STATUS', text: `⚠ Could not save the PNG: ${result.error}` })
+            dispatch({ type: 'ERROR', text: `Could not save the PNG: ${result.error}` })
           }
         })
     }
@@ -1143,6 +1158,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
       switch (msg.type) {
         case 'ready':
         case 'dask_ready':
+          setBackendVersions(msg.versions)
           dispatch({ type: 'READY', dashboardUrl: msg.dashboard })
           break
 
@@ -1151,7 +1167,7 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
           break
 
         case 'error':
-          dispatch({ type: 'STATUS', text: `⚠ ${msg.text}` })
+          dispatch({ type: 'ERROR', text: msg.text, details: msg.details })
           break
 
         case 'backend_exited':
@@ -2144,16 +2160,14 @@ function BackendExitedOverlay({ code, reason, streamLines }: {
         <div style={{ fontSize: 18, fontWeight: 600, color: '#f38ba8', marginBottom: 10 }}>
           {isSetupFailure ? 'Python environment setup failed' : 'Analysis backend stopped'}
         </div>
-        <div style={{ fontSize: 14, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
-          {reason ?? (
-            <>
-              The Python process powering SpyDE exited
-              {code != null ? <> (exit code <code>{code}</code>)</> : null}.
-              Compute and file operations are unavailable. Please restart SpyDE.
-              The captured output below shows why.
-            </>
-          )}
-        </div>
+        <CopyableError testid="backend-exited-error" zIndex={100000}
+          style={{ fontSize: 14, lineHeight: 1.5 }}
+          message={reason ?? (
+            'The Python process powering SpyDE exited'
+            + (code != null ? ` (exit code ${code})` : '')
+            + '. Compute and file operations are unavailable. Please restart SpyDE. '
+            + 'The captured output below shows why.')}
+          details={tail.map((l) => l.text.replace(/\n$/, '')).join('\n')} />
         <div style={{
           marginTop: 14, fontSize: 11, color: '#a6adc8', textTransform: 'uppercase',
           letterSpacing: 0.5,

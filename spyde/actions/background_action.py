@@ -28,6 +28,7 @@ import numpy as np
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from de_shell.actions.wizard import WizardController
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -243,7 +244,7 @@ def bg_toolbar(ctx, action_name: str = "Remove Background", **params) -> None:
 def bg_open(session, plot, payload=None) -> None:
     src, tree = _src_plot_tree(session, plot)
     if src is None or tree is None:
-        ipc.emit_error("Remove Background: no active dataset")
+        emit_error("Remove Background: no active dataset")
         return
     wiz = getattr(tree, "_bg_wizard", None)
     if wiz is not None and not wiz._closed:
@@ -270,7 +271,7 @@ def bg_set_model(session, plot, payload) -> None:
         return
     kind = (payload or {}).get("model")
     if kind not in MODELS:
-        ipc.emit_error(f"Remove Background: unknown model {kind!r}")
+        emit_error(f"Remove Background: unknown model {kind!r}")
         return
     wiz.model_kind = kind
     wiz.preview()
@@ -300,7 +301,7 @@ def bg_apply(session, plot, payload=None) -> None:
     """Fit EVERY position and subtract, into a new node on the same tree."""
     wiz, tree = _wizard(session, plot)
     if wiz is None:
-        ipc.emit_error("Remove Background: open the tool first")
+        emit_error("Remove Background: open the tool first")
         return
 
     from spyde.actions.lifecycle import supersede
@@ -330,7 +331,7 @@ def bg_apply(session, plot, payload=None) -> None:
             tree.update_plot_states(new)
             session._reemit_signal_tree(tree)
         except Exception as e:
-            ipc.emit_error(f"Remove Background: could not add the result ({e})")
+            emit_error(f"Remove Background: could not add the result ({e})")
             return
         pct = 100.0 * result.convergence_rate
         ipc.emit_status(f"Background removed — {pct:.0f}% of positions converged")

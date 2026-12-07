@@ -13,6 +13,7 @@ import logging
 import math
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
@@ -214,7 +215,7 @@ class AxesEditorMixin:
         except (TypeError, ValueError):
             return  # ignore non-numeric input mid-typing
         if not pattern_center.valid(field, value):
-            ipc.emit_error(pattern_center.REFUSED)
+            emit_error(pattern_center.REFUSED)
             self._emit_axes(tree)  # put the recorded value back in the row
             return
         pattern_center.write_tree(tree, {field: value})
@@ -278,10 +279,10 @@ class AxesEditorMixin:
         unit = str(payload.get("units", "")).strip()
         reason = available_units(tree.root).get(unit)
         if reason:
-            ipc.emit_error(f"Cannot show the detector in {unit}: it {reason}.")
+            emit_error(f"Cannot show the detector in {unit}: it {reason}.")
             return
         if not convert_signal_axes(tree.root, unit):
-            ipc.emit_error(f"Could not express the detector axes in {unit}.")
+            emit_error(f"Could not express the detector axes in {unit}.")
             return
         self._recalibrate(tree)
         ipc.emit_status(f"Detector axes now in {unit}")

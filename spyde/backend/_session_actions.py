@@ -20,7 +20,7 @@ import os
 import threading
 
 from de_shell import ipc
-from de_shell.ipc import emit_error
+from spyde.backend.error_details import emit_error
 from spyde.actions.registry import STAGED_HANDLERS, resolve_staged
 from spyde.backend.tutorial_data import TUTORIAL_LOADERS
 

@@ -25,6 +25,7 @@
  * Check-for-Updates dialog is open (that's the full-control surface).
  */
 import React, { useEffect, useState } from 'react'
+import { CopyableError } from './CopyableError'
 import { useSpyDE } from '../kernel/SpyDEContext'
 
 type UpdateStatus =
@@ -92,7 +93,8 @@ export function UpdateCard() {
 
         {st === 'error' && (
           <div style={S.errText} data-testid="update-card-error">
-            {(status as { message: string }).message}
+            <CopyableError testid="update-card-error-copyable"
+              message={(status as { message: string }).message} />
           </div>
         )}
 

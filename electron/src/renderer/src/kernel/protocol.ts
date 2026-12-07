@@ -33,6 +33,8 @@ interface MsgBase {
 export interface ReadyMessage extends MsgBase {
   type: 'ready' | 'dask_ready'
   dashboard?: string
+  /** The backend's versions block (on `ready`), for copying interface errors. */
+  versions?: string
 }
 
 export interface StatusMessage extends MsgBase {
@@ -43,6 +45,8 @@ export interface StatusMessage extends MsgBase {
 export interface ErrorMessage extends MsgBase {
   type: 'error'
   text: string
+  /** Traceback (when there was an exception) and versions, for Copy. */
+  details?: string
 }
 
 export interface BackendExitedMessage extends MsgBase {

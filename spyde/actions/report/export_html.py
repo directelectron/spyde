@@ -33,6 +33,7 @@ import os
 import numpy as np
 
 from de_shell import ipc
+from spyde.backend.error_details import emit_error
 from spyde.actions.report.handlers import (
     _decode_data_url, _manager, harvest_snapshots,
 )
@@ -821,7 +822,7 @@ def report_export_html(session, plot, payload) -> None:
     ``temp`` is set."""
     mgr = _manager(session)
     if not mgr.open:
-        ipc.emit_error("report_export_html: no open report.")
+        emit_error("report_export_html: no open report.")
         return
     temp = bool(payload.get("temp"))
     if temp:
@@ -832,7 +833,7 @@ def report_export_html(session, plot, payload) -> None:
     else:
         path = payload.get("path")
         if not path:
-            ipc.emit_error("report_export_html: no path.")
+            emit_error("report_export_html: no path.")
             return
     mode = str(payload.get("mode", "static")).lower()
     slides = mode == "slides"
@@ -866,7 +867,7 @@ def report_export_html(session, plot, payload) -> None:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(page)
         except Exception as e:
-            ipc.emit_error(f"Exporting HTML failed: {e}")
+            emit_error(f"Exporting HTML failed: {e}")
             log.exception("report_export_html failed")
             return
         ipc.emit(_exported_msg(kind, path, token))
@@ -883,17 +884,17 @@ def report_export_markdown(session, plot, payload) -> None:
     handshake as save so the baked PNGs are fresh."""
     mgr = _manager(session)
     if not mgr.open:
-        ipc.emit_error("report_export_markdown: no open report.")
+        emit_error("report_export_markdown: no open report.")
         return
     path = payload.get("path")
     if not path:
-        ipc.emit_error("report_export_markdown: no path.")
+        emit_error("report_export_markdown: no path.")
         return
     if os.path.isfile(path):
-        ipc.emit_error("report_export_markdown: target is a file, not a directory.")
+        emit_error("report_export_markdown: target is a file, not a directory.")
         return
     if not dir_is_safe_md_target(path):
-        ipc.emit_error(
+        emit_error(
             "report_export_markdown: target directory is not empty and doesn't "
             "look like a previous export — pick an empty directory.")
         return
@@ -907,7 +908,7 @@ def report_export_markdown(session, plot, payload) -> None:
             mgr.doc.touch()
             write_report_dir(mgr.doc, path, assets=assets)
         except Exception as e:
-            ipc.emit_error(f"Exporting markdown folder failed: {e}")
+            emit_error(f"Exporting markdown folder failed: {e}")
             log.exception("report_export_markdown failed")
             return
         ipc.emit(_exported_msg("markdown-folder", path, token))
@@ -947,7 +948,7 @@ def report_paste_cell(session, plot, payload) -> None:
         from spyde.actions.report.model import IMAGE_EXTS
         data = _decode_data_url(spec_cell.get("image"))
         if not data:
-            ipc.emit_error("report_paste_cell: image cell has no image bytes.")
+            emit_error("report_paste_cell: image cell has no image bytes.")
             return
         ext = str(spec_cell.get("image_ext", "") or "").lower().lstrip(".")
         if ext == "jpeg":
@@ -963,7 +964,7 @@ def report_paste_cell(session, plot, payload) -> None:
         return
 
     if cell_type != "figure":
-        ipc.emit_error(f"report_paste_cell: unsupported cell_type {cell_type!r}.")
+        emit_error(f"report_paste_cell: unsupported cell_type {cell_type!r}.")
         return
 
     # Figure cell — rebuild the spec with fresh ids so a paste never collides with

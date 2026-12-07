@@ -24,7 +24,8 @@ import logging
 
 import numpy as np
 
-from de_shell.ipc import emit, emit_status, emit_error
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from spyde.actions._common import reciprocal_radius as _reciprocal_radius
 
@@ -344,7 +345,8 @@ def vom_generate_library(session, plot, payload) -> None:
             emit_error(f"Generate Library failed: {e}")
             log.exception("Generate Library failed")
             emit({"type": "vom_library_ready", "window_id": getattr(src, "window_id", None),
-                  "ok": False, "error": str(e)})
+                  "ok": False, "error": str(e),
+                  "details": error_details(e)})
 
     from spyde.actions.lifecycle import run_on_worker
     run_on_worker(session, _work, name="vom-generate-library")

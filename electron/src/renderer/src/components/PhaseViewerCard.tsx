@@ -15,6 +15,7 @@
  * along the bottom of the panes follows the finer ones filling in.
  */
 import React from 'react'
+import { CopyableError } from './CopyableError'
 import type { PhaseSetupMessage, PhaseSetupField } from '../kernel/protocol'
 import { SeamlessFigureFrame } from './ReportFigureCell'
 import { Toggle } from './WizardShell'
@@ -87,7 +88,11 @@ function SetupForm({ setup, phaseId, onChange }: {
           options={[['bands', 'Kinematic bands'], ['full', 'Full simulation']]}
           disabled={{ full: !full.available || !full.applies || full.state === 'computing' }}
           onPick={(master) => onChange({ master: master as 'bands' | 'full' })} />
-        {fullHint && <span style={S.muted} data-testid={`phase-full-note-${phaseId}`}>{fullHint}</span>}
+        {fullHint && (full.state === 'error'
+          ? <span style={S.muted} data-testid={`phase-full-note-${phaseId}`}>
+              <CopyableError inline testid={`phase-full-error-${phaseId}`} message={fullHint} />
+            </span>
+          : <span style={S.muted} data-testid={`phase-full-note-${phaseId}`}>{fullHint}</span>)}
       </div>
 
       {/* Spots form in transmission; an EBSD screen sees only the bands. */}
@@ -145,9 +150,11 @@ function SetupForm({ setup, phaseId, onChange }: {
               )}
             </div>
           )}
-          {setup.solve?.note && (
-            <span style={setup.solve.state === 'error' ? S.solveWarn : S.muted}
-              data-testid={`phase-solve-note-${phaseId}`}>{setup.solve.note}</span>
+          {setup.solve?.note && (setup.solve.state === 'error'
+            ? <span style={S.solveWarn} data-testid={`phase-solve-note-${phaseId}`}>
+                <CopyableError testid={`phase-solve-error-${phaseId}`} message={setup.solve.note} />
+              </span>
+            : <span style={S.muted} data-testid={`phase-solve-note-${phaseId}`}>{setup.solve.note}</span>
           )}
         </>
       )}

@@ -28,7 +28,8 @@ import logging
 import numpy as np
 
 from de_shell.actions.wizard import WizardController
-from de_shell.ipc import emit, emit_error, emit_status
+from de_shell.ipc import emit, emit_status
+from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 
 log = logging.getLogger(__name__)
@@ -340,7 +341,8 @@ class EbsdStrainWizard(WizardController):
                     emit_error(f"EBSD strain failed: {error}")
                 if latest:
                     emit({"type": "ebsd_strain_stopped", "window_id": self.src_plot.window_id,
-                          "error": None if error is None else str(error)})
+                          "error": None if error is None else str(error),
+                          "details": None if error is None else error_details(error)})
                 return
             try:
                 self._finish(result_tree, maps)
@@ -350,7 +352,7 @@ class EbsdStrainWizard(WizardController):
                 emit_error(f"EBSD strain failed: {e}")
                 if latest:
                     emit({"type": "ebsd_strain_stopped", "window_id": self.src_plot.window_id,
-                          "error": str(e)})
+                          "error": str(e), "details": error_details(e)})
                 return
             fitted = int(np.isfinite(maps.score).sum())
             emit_status(f"EBSD strain: {fitted} of {maps.score.size} points fitted "

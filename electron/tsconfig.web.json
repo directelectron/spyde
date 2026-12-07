@@ -31,5 +31,5 @@
   ],
   // *.test.ts run under `node --test` (native TS strip), not in the browser
   // bundle. Their own run is the gate — see the root `npm run test:unit`.
-  "exclude": ["shell/**/*.test.ts"]
+  "exclude": ["shell/**/*.test.ts", "src/renderer/**/*.test.ts"]
 }

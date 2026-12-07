@@ -63,6 +63,7 @@ function surfaceMainProcessCrash(kind: string, err: unknown): void {
       win.webContents.send('spyde:message', {
         type: 'error',
         text: `Unexpected background error (${kind}) — the app is still running.`,
+        details: detail,
       })
     }
   } catch { /* never let the crash handler itself throw */ }
@@ -594,11 +595,14 @@ app.whenReady().then(async () => {
         'deleting it forces a clean re-sync on next launch.'
       // Drive the SAME blocking overlay the backend-death path uses (it now
       // renders the last raw-output lines), plus an error status line.
-      sendToRenderer({ type: 'error', text: 'Python environment setup failed' })
+      sendToRenderer({ type: 'error', text: 'Python environment setup failed', details: detail })
       sendToRenderer({ type: 'backend_exited', code: null, reason: text })
       return null
     }
-    sendToRenderer({ type: 'error', text: `Python environment setup failed: ${detail}` })
+    sendToRenderer({
+      type: 'error', text: `Python environment setup failed: ${detail}`,
+      details: String(err?.stack ?? detail),
+    })
     return { cmd: ['uv', 'run', 'python', '-m', 'spyde'], cwd: projectRoot }
   })
 

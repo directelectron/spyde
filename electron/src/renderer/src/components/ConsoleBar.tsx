@@ -27,6 +27,7 @@ import {
   SIGNAL_REF_DRAG_MIME, CONSOLE_VAR_DRAG_MIME, WORKFLOW_NODE_DRAG_MIME,
 } from '../kernel/dnd'
 import { ConsolePreviewPanel } from './ConsolePreviewPanel'
+import { CopyErrorButton } from './CopyableError'
 
 // One-time keyframes for the busy spinner (shared name/shape with StatusBar's;
 // guarded so mounting both never double-injects).
@@ -595,7 +596,12 @@ export function ConsoleBar() {
             >
               error{lastResult.error ? `: ${truncate(lastResult.error, 100)}` : ''}
             </button>
-          ) : (
+          ) : null}
+          {!lastResult.ok && (
+            <CopyErrorButton testid="console-error-copy"
+              error={{ message: lastResult.error || 'Console error', details: lastResult.traceback }} />
+          )}
+          {lastResult.ok && (
             <span data-testid="console-echo" style={styles.echoText}>
               {lastResult.stdout && (
                 <span style={styles.echoStdout}>{truncate(lastResult.stdout, 160)}  </span>

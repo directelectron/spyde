@@ -13,6 +13,7 @@
  * detected device; this explains the setup + can repair it.
  */
 import React, { useEffect, useState } from 'react'
+import { CopyableError } from './CopyableError'
 import { useSpyDE } from '../kernel/SpyDEContext'
 import { ModalDialog, S } from './WizardShell'
 
@@ -198,8 +199,9 @@ export function GpuHelpDialog({ onClose }: { onClose: () => void }) {
                 )}
                 {fix.phase === 'error' && (
                   <p style={{ ...styles.p, marginTop: 6, color: '#f38ba8' }} data-testid="gpu-triage-fix-error">
-                    Fix failed: {fix.error}. See the Log panel&apos;s Raw output
-                    view for the full install log.
+                    <CopyableError testid="gpu-triage-fix-error-copyable"
+                      message={`Fix failed: ${fix.error}. See the Log panel's Raw output `
+                        + 'view for the full install log.'} />
                   </p>
                 )}
               </div>

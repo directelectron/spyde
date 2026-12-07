@@ -25,6 +25,7 @@
 import React from 'react'
 import { WizardShell, NumInput, Slider, Select, Toggle, Info, S } from './WizardShell'
 import { useWizardLifecycle, useDebouncedAction, useWizardEvent } from './wizardHooks'
+import type { ErrorInfo } from '../kernel/errorCopy'
 
 interface Props {
   caretPos: React.CSSProperties
@@ -65,6 +66,8 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   // value changed elsewhere since the caret opened is never put back.
   const edited = React.useRef<Record<string, number>>({})
   const [status, setStatus] = React.useState('Drag the purple rectangle onto a strain-free area, then Run.')
+  // A failed fit, kept for the footer's Copy while the status still says so.
+  const [statusError, setStatusError] = React.useState<ErrorInfo | null>(null)
 
   // Live values for the debounced tune, which may fire after a re-render.
   const values = React.useRef({ referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg })
@@ -108,7 +111,9 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
     setStatus(`${Number(d.fitted)} points fitted — the maps are in the new EBSD Strain tree.`)
   })
   useWizardEvent('spyde:ebsd_strain_stopped', windowId, (d) => {
-    setStatus(d.error ? `The fit failed: ${String(d.error)}` : 'The fit stopped.')
+    const failure = d.error ? `The fit failed: ${String(d.error)}` : null
+    setStatus(failure ?? 'The fit stopped.')
+    setStatusError(failure ? { message: failure, details: d.details == null ? null : String(d.details) } : null)
   })
 
   const run = () => {
@@ -119,7 +124,7 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   return (
     <WizardShell testid="ebsd-strain-wizard" title="EBSD Strain" posStyle={caretPos} width={260}
       onClose={onClose} closeTestid="ebsd-strain-close" status={status}
-      statusTestid="ebsd-strain-status">
+      statusTestid="ebsd-strain-status" statusError={statusError}>
       <div style={S.page}>
         <div style={ROW}>
           <span style={S.lbl}>Reference</span>
