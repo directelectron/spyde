@@ -12,7 +12,7 @@
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
 import { useDebouncedAction, useWizardEvent } from './wizardHooks'
-import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures } from './SamplePhases'
+import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures, phasesStatus } from './SamplePhases'
 
 const TABS = ['Load', 'Library', 'Refine', 'Run'] as const
 type Tab = typeof TABS[number]
@@ -44,9 +44,9 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
   const [normalize, setNormalize] = React.useState(saved?.normalize ?? false)
   const [nBest, setNBest] = React.useState(saved?.nBest ?? 5)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
-  const [status, setStatus] = React.useState(
-    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Map.'
-                    : 'Add a phase to begin.')
+  // Null until something has been run: the phases' own state says what is next.
+  const [status, setStatus] = React.useState<string | null>(
+    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Map.' : null)
 
   React.useEffect(() => {
     _omStore.set(windowId, { tab, voltage, resolution, minInt, gamma, refineMinInt, normalize, nBest, libReady })
@@ -94,7 +94,7 @@ export function OrientationWizard({ caretPos, windowId, sendAction, onClose }: P
 
   return (
     <WizardShell testid="orientation-wizard" title="Orientation Mapping" posStyle={caretPos}
-      onClose={onClose} closeTestid="om-close" status={status} statusTestid="om-status">
+      onClose={onClose} closeTestid="om-close" status={status ?? phasesStatus(phases)} statusTestid="om-status">
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `om-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
 

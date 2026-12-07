@@ -16,7 +16,7 @@
 import React from 'react'
 import type { Composition } from '../kernel/SpyDEContext'
 import { useSpyDE } from '../kernel/SpyDEContext'
-import { PeriodicTable, structureName, structureTone } from './PeriodicTable'
+import { PeriodicTable, PhaseMark, newPhaseId, structureName, structureTone } from './PeriodicTable'
 import { PhaseViewerCard, type PhaseSetupChange } from './PhaseViewerCard'
 
 interface Props {
@@ -30,7 +30,8 @@ interface Props {
 const NO_PHASES: Composition['phases'] = []
 
 export function CompositionPanel({ activeId, composition, sendAction }: Props) {
-  const [editing, setEditing] = React.useState(false)
+  // The phase the popout opens on, or null while it is closed.
+  const [editing, setEditing] = React.useState<string | null>(null)
   const [open, setOpen] = React.useState<string[]>([])
   const { state, iframeRefs, replayState } = useSpyDE()
   const phases = composition?.phases ?? NO_PHASES
@@ -62,17 +63,18 @@ export function CompositionPanel({ activeId, composition, sendAction }: Props) {
             its own — it says nothing an inline note can't. */}
         {phases.length === 0 && (
           <span style={{ ...S.empty, flex: 1, marginLeft: 6 }}
-            data-testid="composition-empty">No elements set</span>
+            data-testid="composition-empty">No phases yet</span>
         )}
         <button data-testid="composition-edit" style={S.editBtn}
-          onClick={() => setEditing(true)}>
-          {phases.length ? 'Edit' : '＋ Elements and Phase'}
+          onClick={() => setEditing(phases[0]?.id ?? newPhaseId())}>
+          {phases.length ? 'Edit' : '＋ Phase'}
         </button>
       </div>
 
       {phases.map((phase, index) => (
         <div key={phase.id} style={S.phaseRow} data-testid={`composition-phase-${index}`}>
           {index > 0 && <span style={S.ampersand}>&amp;</span>}
+          <PhaseMark defined={!!phase.cifPath} />
           <div style={S.chips}>
             {phase.elements.length === 0
               ? <span style={S.empty}>no elements</span>
@@ -90,6 +92,14 @@ export function CompositionPanel({ activeId, composition, sendAction }: Props) {
                 )
               })}
           </div>
+          {!phase.cifPath && (
+            <button style={S.define} title="Needs a structure: click to set one"
+              disabled={activeId == null}
+              onClick={() => setEditing(phase.id)}
+              data-testid={`composition-define-${index}`}>
+              ＋ Structure
+            </button>
+          )}
           {phase.cifPath && (
             <button style={{ ...S.structure, ...structureTone(phase) }}
               title={`${phase.cifPath}\nClick to view this phase and its simulation set-up`}
@@ -118,7 +128,7 @@ export function CompositionPanel({ activeId, composition, sendAction }: Props) {
 
       {editing && activeId != null && (
         <PeriodicTable windowId={activeId} phases={phases} sendAction={sendAction}
-          onClose={() => setEditing(false)} />
+          initialPhaseId={editing} onClose={() => setEditing(null)} />
       )}
     </div>
   )
@@ -180,6 +190,10 @@ const S: Record<string, React.CSSProperties> = {
     flex: 1, textAlign: 'right', fontSize: 9, background: 'none', border: 'none',
     padding: 0, cursor: 'pointer', textDecoration: 'underline dotted',
     textUnderlineOffset: 2,
+  },
+  define: {
+    marginLeft: 'auto', fontSize: 9, fontWeight: 600, color: '#11111b', background: '#fab387',
+    border: 'none', borderRadius: 8, padding: '1px 7px', cursor: 'pointer', whiteSpace: 'nowrap',
   },
   popOut: {
     position: 'fixed', zIndex: 40, display: 'flex', flexDirection: 'column', gap: 8,

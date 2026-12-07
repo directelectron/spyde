@@ -321,6 +321,111 @@ test('EBSD indexes against the chosen phase, and rebuilds when it changes', asyn
   await expect(page.getByTestId('ebsd-status')).toContainText('build the dictionary again')
 })
 
+/** A signal window with the three indexing wizards on its toolbar. */
+async function aWizardWindow() {
+  await inject({
+    type: 'toolbar_config', window_id: 1, plot_id: 1,
+    toolbar_actions: ['Orientation Mapping', 'Vector Orientation Mapping', 'EBSD Indexing']
+      .map(name => ({ name, icon: '', side: 'left', toggle: false, subfunctions: [], parameters: {} })),
+  })
+  await aSignalWindow()
+}
+async function openWizard(action: string, testid: string) {
+  await page.getByTestId('subwindow').first().getByTestId('subwindow-titlebar').hover()
+  await page.getByTestId(`action-btn-${action}`).click()
+  await expect(page.getByTestId(testid)).toBeVisible()
+}
+
+test('with no phases, a wizard says so and its add tile starts Phase 1', async () => {
+  await trackActions()
+  await aWizardWindow()
+  await openWizard('Orientation Mapping', 'orientation-wizard')
+  await expect(page.getByTestId('om-add-phase')).toContainText('No phases yet')
+  await expect(page.getByTestId('composition-empty')).toContainText('No phases yet')
+
+  await page.getByTestId('om-add-phase').click()
+  await expect(page.getByTestId('phase-btn-0')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('phase-0-structure-row')).toHaveAttribute('data-defined', 'false')
+  await page.getByTestId('ptable-el-Fe').click()
+  const id = await phaseIdOf('toggle_phase_element')
+  await phasesEcho([{ id, elements: ['Fe'] }])
+  await page.getByTestId('ptable-done').click()
+
+  // An element alone does not define a phase: it still needs a structure,
+  // and the field and the dock both say so.
+  await expect(page.getByTestId('om-phase-0')).toHaveAttribute('data-defined', 'false')
+  await expect(page.getByTestId('om-define-0')).toBeVisible()
+  await expect(page.getByTestId('composition-define-0')).toBeVisible()
+  await expect(page.getByTestId('om-add-phase')).toHaveText('＋ Phase')
+})
+
+test('an undefined phase is defined in one click from the wizard field', async () => {
+  await trackActions()
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('spyde:pick-file')
+    ipcMain.handle('spyde:pick-file', async () => '/tmp/ZrO2.cif')
+  })
+  await aWizardWindow()
+  await phasesEcho([
+    { id: 'silver', elements: ['Ag'], cif_path: '/tmp/Ag.cif', label: 'Ag Fm-3m' },
+    { id: 'zirconia', elements: ['Zr', 'O'] },
+  ])
+  for (const [action, prefix, testid] of [
+    ['Orientation Mapping', 'om', 'orientation-wizard'],
+    ['Vector Orientation Mapping', 'vom', 'vector-orientation-wizard'],
+    ['EBSD Indexing', 'ebsd', 'ebsd-wizard'],
+  ] as Array<[string, string, string]>) {
+    await openWizard(action, testid)
+    await expect(page.getByTestId(`${prefix}-phase-0`)).toHaveAttribute('data-defined', 'true')
+    await expect(page.getByTestId(`${prefix}-define-0`)).toHaveCount(0)
+    await expect(page.getByTestId(`${prefix}-phase-1`)).toHaveAttribute('data-defined', 'false')
+    await expect(page.getByTestId(`${prefix}-define-1`)).toBeVisible()
+    await page.getByTestId(`${prefix}-close`).click()
+  }
+
+  // The click opens the popout on THAT phase, with its structure row marked.
+  await openWizard('Orientation Mapping', 'orientation-wizard')
+  await page.getByTestId('om-define-1').click()
+  await expect(page.getByTestId('periodic-table')).toBeVisible()
+  await expect(page.getByTestId('phase-btn-1')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('phase-btn-1')).toHaveAttribute('data-defined', 'false')
+  await expect(page.getByTestId('phase-btn-0')).toHaveAttribute('data-defined', 'true')
+  await expect(page.getByTestId('phase-1-structure-row')).toHaveAttribute('data-defined', 'false')
+
+  await page.getByTestId('phase-1-cif').click()
+  await expect.poll(() => payloadsOf('set_phase_structure'))
+    .toEqual([{ phase: 'zirconia', cif_path: '/tmp/ZrO2.cif' }])
+  await phasesEcho([
+    { id: 'silver', elements: ['Ag'], cif_path: '/tmp/Ag.cif', label: 'Ag Fm-3m' },
+    { id: 'zirconia', elements: ['Zr', 'O'], cif_path: '/tmp/ZrO2.cif' },
+  ])
+  await expect(page.getByTestId('phase-1-structure-row')).toHaveAttribute('data-defined', 'true')
+  await page.getByTestId('ptable-done').click()
+  await expect(page.getByTestId('om-phase-1')).toHaveAttribute('data-defined', 'true')
+  await expect(page.getByTestId('om-cif-list')).toContainText('ZrO2.cif')
+  await expect(page.getByTestId('om-define-1')).toHaveCount(0)
+  await expect(page.getByTestId('composition-define-1')).toHaveCount(0)
+})
+
+test('with phases, the add tile opens a new phase and the dock opens the one to define', async () => {
+  await trackActions()
+  await aWizardWindow()
+  await phasesEcho([
+    { id: 'silver', elements: ['Ag'], cif_path: '/tmp/Ag.cif', label: 'Ag Fm-3m' },
+    { id: 'zirconia', elements: ['Zr', 'O'] },
+  ])
+  await openWizard('Vector Orientation Mapping', 'vector-orientation-wizard')
+  await page.getByTestId('vom-add-phase').click()
+  await expect(page.getByTestId('phase-btn-2')).toHaveAttribute('data-active', 'true')
+  await page.getByTestId('ptable-done').click()
+  await page.getByTestId('vom-close').click()
+
+  await page.getByTestId('composition-define-1').click()
+  await expect(page.getByTestId('phase-btn-1')).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('phase-1-structure-row')).toHaveAttribute('data-defined', 'false')
+  await page.getByTestId('ptable-close').click()
+})
+
 /** React commits made over *milliseconds* of doing nothing. */
 async function idleCommits(milliseconds = 1000) {
   const commits = () => page.evaluate(() => (window as unknown as { __commits: number }).__commits)

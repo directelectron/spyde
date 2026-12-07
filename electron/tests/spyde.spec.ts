@@ -733,7 +733,7 @@ test('a phase belongs to the sample, so it survives closing the wizard', async (
   await expect(page.getByTestId('composition-structure-0')).toContainText('Quartz')
 
   // Removing the phase removes it from both, because there is only one list.
-  await page.getByTestId('om-add-phase').click()
+  await page.getByTestId('om-phase-0').click()
   await page.getByTestId('phase-0-remove').click()
   await phaseEcho([])
   await page.getByTestId('ptable-done').click()

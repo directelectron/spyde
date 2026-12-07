@@ -17,7 +17,7 @@
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
 import { useDebouncedAction, useWizardEvent } from './wizardHooks'
-import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures } from './SamplePhases'
+import { SamplePhasesField, useSamplePhases, structuresOf, missingStructures, phasesStatus } from './SamplePhases'
 
 const TABS = ['Load', 'Library', 'Refine', 'Run'] as const
 type Tab = typeof TABS[number]
@@ -64,9 +64,9 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   const [grainThreshold, setGrainThreshold] = React.useState(saved?.grainThreshold ?? 5.0)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
   const [fit, setFit] = React.useState<VomFit | null>(null)
-  const [status, setStatus] = React.useState(
-    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Maps.'
-                    : 'Add a phase to begin.')
+  // Null until something has been run: the phases' own state says what is next.
+  const [status, setStatus] = React.useState<string | null>(
+    saved?.libReady ? 'Library ready — move the crosshair to refine, or Compute Maps.' : null)
 
   // Persist the state for this window on every change so reopening restores it.
   React.useEffect(() => {
@@ -135,7 +135,7 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
 
   return (
     <WizardShell testid="vector-orientation-wizard" title="Vector Orientation Mapping" posStyle={caretPos}
-      onClose={onClose} closeTestid="vom-close" status={status} statusTestid="vom-status">
+      onClose={onClose} closeTestid="vom-close" status={status ?? phasesStatus(phases)} statusTestid="vom-status">
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `vom-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
 
