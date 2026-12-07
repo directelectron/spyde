@@ -58,20 +58,23 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   const [screenPixel, setScreenPixel] = React.useState(DEFAULTS.screen_pixel_um)
   const [fitSide, setFitSide] = React.useState(DEFAULTS.fit_side)
   const [grainDeg, setGrainDeg] = React.useState(DEFAULTS.grain_deg)
-  // The geometry the scan records, filled in by the backend on open; editing it
-  // writes the metadata and moves the cross.
+  // The geometry the scan records, filled in by the backend on open and after
+  // every write, from here or from Plot Control's pattern-center row.
   const [geometry, setGeometry] = React.useState<Record<string, number>>({})
+  // The fields edited here and not yet recorded. Only these are sent, so a
+  // value changed elsewhere since the caret opened is never put back.
+  const edited = React.useRef<Record<string, number>>({})
   const [status, setStatus] = React.useState('Drag the purple rectangle onto a strain-free area, then Run.')
 
   // Live values for the debounced tune, which may fire after a re-render.
-  const values = React.useRef({ referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg, geometry })
-  values.current = { referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg, geometry }
+  const values = React.useRef({ referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg })
+  values.current = { referenceSize, fixedPattern, centerDrift, screenPixel, fitSide, grainDeg }
   const params = () => {
     const v = values.current
     return {
       reference_size: v.referenceSize, fixed_pattern: v.fixedPattern,
       center_drift: v.centerDrift, screen_pixel_um: v.screenPixel,
-      fit_side: v.fitSide, grain_deg: v.grainDeg, ...v.geometry,
+      fit_side: v.fitSide, grain_deg: v.grainDeg, ...edited.current,
     }
   }
 
@@ -84,12 +87,22 @@ export function EbsdStrainWizard({ caretPos, windowId, sendAction, onClose }: Pr
   const live = <T,>(set: (v: T) => void) => (v: T) => { set(v); setTimeout(() => sendTune(params), 0) }
 
   useWizardEvent('spyde:ebsd_strain_setup', windowId, (d) => {
-    setGeometry({
+    const recorded: Record<string, number> = {
       pc_x: Number(d.pc_x), pc_y: Number(d.pc_y), pc_z: Number(d.pc_z),
       sample_tilt: Number(d.sample_tilt),
-    })
+    }
+    // An edit is done once it is recorded, or refused; one still on its way
+    // keeps showing what was typed.
+    const refused = new Set((d.refused as string[] | undefined) ?? [])
+    for (const [key, value] of Object.entries(edited.current)) {
+      if (refused.has(key) || Math.abs(recorded[key] - value) < 1e-9) delete edited.current[key]
+    }
+    setGeometry({ ...recorded, ...edited.current })
   })
-  const setField = (key: string) => live((v: number) => setGeometry((g) => ({ ...g, [key]: v })))
+  const setField = (key: string) => live((v: number) => {
+    edited.current[key] = v
+    setGeometry((g) => ({ ...g, [key]: v }))
+  })
 
   useWizardEvent('spyde:ebsd_strain_done', windowId, (d) => {
     setStatus(`${Number(d.fitted)} points fitted — the maps are in the new EBSD Strain tree.`)

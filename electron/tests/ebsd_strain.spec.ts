@@ -56,11 +56,27 @@ test('reference area, pattern-center crosses, and Run making the strain tree', a
   await page.waitForTimeout(1500)
   await page.screenshot({ path: `${SHOTS}/02-caret-open-reference-and-crosses.png` })
 
+  // Plot Control's pattern-center row and the caret show one value: an edit
+  // in either reaches the other.
+  await page.getByTestId('pc-z').click()
+  await page.getByTestId('pc-z-input').fill('0.65')
+  await page.getByTestId('pc-z-input').press('Enter')
+  await expect(page.getByTestId('ebsd-strain-pc-z')).toHaveValue('0.65', { timeout: 10_000 })
+  const caretX = page.getByTestId('ebsd-strain-pc-x')
+  await caretX.fill('0.45')
+  await caretX.blur()
+  await expect(page.getByTestId('pc-x')).toHaveText('0.450', { timeout: 10_000 })
+  await expect(page.getByTestId('pc-z')).toHaveText('0.650')
+  await page.screenshot({ path: `${SHOTS}/02b-pattern-center-shared.png` })
+
   const size = page.getByTestId('ebsd-strain-reference-size')
   await size.fill('3')
   await size.dispatchEvent('change')
   await page.waitForTimeout(800)
   await page.screenshot({ path: `${SHOTS}/03-reference-3x3.png` })
+  // A caret change that did not touch the pattern center leaves it as set.
+  await expect(page.getByTestId('pc-z')).toHaveText('0.650')
+  await expect(page.getByTestId('pc-x')).toHaveText('0.450')
 
   // Run is the result, as Compute is in Find Vectors: one new window, the
   // EBSD Strain tree, with every component as a chip once the fit is done.

@@ -64,6 +64,9 @@ def crop_signal(signal, ranges: dict):
         cut = cut.inav[tuple(navigation)]
     if any(each != slice(None) for each in signal_slices):
         cut = cut.isig[tuple(signal_slices)]
+        if len(signal_slices) == 2:
+            from spyde.actions import pattern_center
+            pattern_center.crop(signal, cut, columns=signal_slices[0], rows=signal_slices[1])
     return cut
 
 
