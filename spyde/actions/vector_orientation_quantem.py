@@ -1439,6 +1439,18 @@ def compute_vector_orientation_quantem(
             break
         correction = candidate
 
+    second = None
+    if bool(settings.get("second_crystal", False)):
+        # A second-crystal match, its chance baseline, and the first
+        # crystal's refit: three more passes over the scan.
+        total_units += 3 * 2 * max(1, len(phases)) * total
+        found = _second_crystal_step(
+            maps, fitted, phases, pair_distance, sigma_excitation, device, band_rows,
+            ramp, on_band, rescue_passes, _stage, _advance, _stopped, total)
+        if found is None:
+            return None
+        second, fitted = found
+
     strains = []
     for index, orientation_map in enumerate(maps):
         if _stopped():
@@ -1460,9 +1472,44 @@ def compute_vector_orientation_quantem(
         DistortionSolve(correction=correction, prior=prior, passes=passes_log,
                         converged=converged, plausible=plausible, rejected=rejected)
         if solve_distortion else None)
+    result.second_crystal = second
+    if second is not None:
+        from spyde.actions.vector_second_crystal import refresh_misorientation
+        refresh_misorientation(second, result)
     if progress is not None:
         progress(total_units, total_units)
     return result
+
+
+def _second_crystal_step(maps, peaks, phases, pair_distance, sigma_excitation, device,
+                         band_rows, ramp, on_band, rescue_passes, stage, advance,
+                         stopped, total):
+    """Fit a second crystal to the spots the first leaves, then refit the
+    first without the ones the second explains (see
+    :mod:`spyde.actions.vector_second_crystal`). Returns ``(second, peaks)`` —
+    the peaks the first crystal is now fitted on — or None when stopped."""
+    import numpy as _np
+
+    from spyde.actions.vector_second_crystal import fit_second_crystal, without
+    from spyde.signals.orientation_map import phase_to_dict
+
+    rows, columns = peaks.shape
+    found = fit_second_crystal(
+        maps, peaks, [phase_to_dict(p) for p in phases], pair_distance=pair_distance,
+        sigma_excitation=sigma_excitation, device=device, band_rows=band_rows,
+        ramp=ramp, stage=stage, advance=advance, stopped=stopped, total=total)
+    if found is None:
+        return None
+    second, removed = found
+    if not _np.asarray(second.accepted).any():
+        return second, peaks
+    cleaned = without(peaks, removed)
+    if not _match_and_refine(
+            maps, cleaned, rows, columns, band_rows, ramp, on_band, device,
+            pair_distance, sigma_excitation, rescue_passes, stage, advance,
+            stopped, total, refit="the first crystal without the second's spots"):
+        return None
+    return second, cleaned
 
 
 def _winner_weights(maps) -> list:
@@ -1498,7 +1545,8 @@ def _pass_summary(maps, solved: "PatternDistortion") -> dict:
 
 def _match_and_refine(maps, peaks, rows, columns, band_rows, ramp, on_band,
                       device, pair_distance, sigma_excitation, rescue_passes,
-                      stage, advance, stopped, total, refit=None) -> bool:
+                      stage, advance, stopped, total, refit=None,
+                      rescue: bool = True) -> bool:
     """Match every position against each phase's plan a band at a time, then
     refine the reassembled field. False when stopped.
 
@@ -1538,6 +1586,9 @@ def _match_and_refine(maps, peaks, rows, columns, band_rows, ramp, on_band,
             # no pass count; the batched override does.
             passes = ({"rescue_passes": rescue_passes}
                       if isinstance(orientation_map, GpuRefineOrientationMap) else {})
+            if not rescue:
+                # A second crystal need not continue into its neighbours.
+                passes = {"neighbor_rescue": False}
             orientation_map.refine_orientations(
                 progress_bar=False, pair_distance=pair_distance,
                 sigma_excitation=sigma_excitation, **passes)
@@ -1583,6 +1634,11 @@ class SinglePatternFit:
     #: leaves out raises ``residual`` on a fit that is right; this is the
     #: number that says whether the bright spots sit on the template.
     strong_residual: float = float("nan")
+    #: The second crystal under the crosshair (see
+    #: :mod:`spyde.actions.vector_second_crystal`), its spots in the frame the
+    #: overlay draws in; None when it was not asked for or too few spots were
+    #: left to try one.
+    second: Optional[object] = None
 
 
 class SinglePatternFitter:
@@ -1617,6 +1673,11 @@ class SinglePatternFitter:
     #: fitted, so the preview fits what Compute Maps fitted. Replaced, never
     #: mutated.
     correction = np.eye(2)
+    #: Whether to look for a second crystal in the spots the first leaves.
+    second_crystal = False
+    #: The phases' names and point groups, for the second crystal's angle to
+    #: the first.
+    phases_meta = None
 
     def __init__(self, crystals, peaks, energy_ev: float, k_max: float,
                  angle_step_zone_axis_deg: float = 1.0,
@@ -1873,7 +1934,19 @@ class SinglePatternFitter:
             residual, n_matched, matched_residual = float("nan"), 0, float("nan")
         # Drawn on the pattern as it is calibrated, so the spots land on the
         # disks the user sees rather than where the correction moved them.
-        drawn = (fitted_spots @ np.linalg.inv(correction).T).astype(np.float32)
+        to_drawn = np.linalg.inv(correction).T
+        drawn = (fitted_spots @ to_drawn).astype(np.float32)
+        second = None
+        if self.second_crystal:
+            from spyde.actions.vector_second_crystal import second_for_one
+            orientation_map.peaks = peaks
+            second = second_for_one(
+                self, orientation_map, peaks, phase_index,
+                quantem_quats_to_orix(orientation_map.quats[0, 0, 0].cpu().numpy(),
+                                      self.convention),
+                self.phases_meta)
+            if second is not None:
+                second.spots = (second.spots @ to_drawn).astype(np.float32)
 
         return SinglePatternFit(
             quat=quantem_quats_to_orix(
@@ -1888,6 +1961,7 @@ class SinglePatternFitter:
             n_matched=n_matched,
             matched_residual=matched_residual,
             strong_residual=strong_residual,
+            second=second,
         )
 
 

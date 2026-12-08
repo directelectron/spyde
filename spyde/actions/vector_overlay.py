@@ -803,15 +803,23 @@ def quantem_orientation_fit(*, rows, pixels: DetectorPixels, fitter,
         log.debug("the quantem orientation fit failed at this position: %s", e)
         fit = None
     if fit is None:
-        return {"measured": measured_px, "template": None, "fit": None}
+        return {"measured": measured_px, "template": None, "second": None, "fit": None}
+    second = getattr(fit, "second", None)
     return {"measured": measured_px,
             "template": {"data": pixels.inverse_angstrom_to_pixels(fit.spots),
                          "edgecolors": intensity_edgecolors(fit.intensities)},
+            "second": ({"data": pixels.inverse_angstrom_to_pixels(second.spots),
+                        "edgecolors": intensity_edgecolors(second.intensities,
+                                                           color=SECOND_COLOR)}
+                       if second is not None and second.accepted else None),
             "fit": fit}
 
 
 #: The matched pattern's colour, and how faint its weakest reflection draws.
 TEMPLATE_COLOR = (48, 255, 96)
+#: The second crystal's pattern: cyan, apart from the first's green and the
+#: measured red.
+SECOND_COLOR = (48, 208, 255)
 TEMPLATE_MIN_ALPHA = 0.2
 
 
@@ -858,7 +866,8 @@ def attach_quantem_orientation_overlay(vecs, fitter, tree, *, params=None,
         tree, tree.root, quantem_orientation_fit, name="vom_refine",
         source=False, expensive=True,
         groups={"measured": ("circles", dict(style, edgecolors="#ff3030")),
-                "template": ("circles", dict(style, edgecolors="#30ff60"))},
+                "template": ("circles", dict(style, edgecolors="#30ff60")),
+                "second": ("circles", dict(style, edgecolors="#30d0ff"))},
         iterating={"rows": VectorRows(vecs)},
         static={"pixels": pixels, "fitter": fitter, "params": dict(params or {})},
         on_value=(None if on_fit is None

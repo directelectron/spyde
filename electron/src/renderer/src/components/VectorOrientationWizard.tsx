@@ -45,6 +45,8 @@ interface VomFit {
   strong_residual?: number | null
   correlation?: number | null; reliability?: number | null
   phase?: string
+  // The second crystal under the crosshair, when one was found.
+  second?: { phase: string; fraction: number | null; misorientation: number | null; twin: boolean } | null
 }
 
 // The distortion solve's offer, as `vom_distortion` sends it.
@@ -73,6 +75,7 @@ interface VomSaved {
   solveDistortion: boolean
   // The last run's offer, so closing and reopening the caret keeps it.
   distortionPrompt: VomDistortion | null
+  secondCrystal: boolean
 }
 const _vomStore = new Map<number, VomSaved>()
 
@@ -92,6 +95,7 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   const [grainThreshold, setGrainThreshold] = React.useState(saved?.grainThreshold ?? 5.0)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
   const [solveDistortion, setSolveDistortion] = React.useState(saved?.solveDistortion ?? true)
+  const [secondCrystal, setSecondCrystal] = React.useState(saved?.secondCrystal ?? false)
   const [distortionPrompt, setDistortionPrompt] = React.useState<VomDistortion | null>(
     saved?.distortionPrompt ?? null)
   const [fit, setFit] = React.useState<VomFit | null>(null)
@@ -106,10 +110,11 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   React.useEffect(() => {
     _vomStore.set(windowId, { tab, voltage, resolution, inPlaneResolution, minInt,
       pairDistance, sigmaExcitation, smooth, rescuePasses,
-      smoothOrientations, grainThreshold, libReady, solveDistortion, distortionPrompt })
+      smoothOrientations, grainThreshold, libReady, solveDistortion, distortionPrompt,
+      secondCrystal })
   }, [windowId, tab, voltage, resolution, inPlaneResolution, minInt, pairDistance,
       sigmaExcitation, smooth, rescuePasses, smoothOrientations, grainThreshold, libReady,
-      solveDistortion, distortionPrompt])
+      solveDistortion, distortionPrompt, secondCrystal])
 
   // Debounced live refine — a pending refine is cancelled on unmount so
   // vom_refine can't fire at a torn-down preview mid-debounce.
@@ -179,7 +184,8 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
     setStatus('Computing orientation + strain maps…')
     sendAction('vom_run', { pair_distance: pairDistance, sigma_excitation: sigmaExcitation, smooth,
       rescue_passes: rescuePasses, smooth_orientations: smoothOrientations,
-      grain_threshold_deg: grainThreshold, solve_distortion: solveDistortion }, windowId)
+      grain_threshold_deg: grainThreshold, solve_distortion: solveDistortion,
+      second_crystal: secondCrystal }, windowId)
     setDistortionPrompt(null)
   }
 
@@ -245,6 +251,12 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
               </div>
               <div data-testid="vom-fit-spots">{`${fit.matched ?? 0} matched, off by ${num(fit.matched_residual, 3)}  ·  `
                 + `strong spots off by ${num(fit.strong_residual, 3)} Å⁻¹`}</div>
+              {secondCrystal && (
+                <div data-testid="vom-second-readout">{fit.second
+                  ? `2nd: ${fit.second.phase} ${Math.round(100 * (fit.second.fraction ?? 0))}%  ·  `
+                    + `${Math.round(fit.second.misorientation ?? 0)}° from 1st${fit.second.twin ? '  ·  twin' : ''}`
+                  : '2nd: none'}</div>
+              )}
               <div>{fit.exx == null
                 ? 'Strain: — (one row of spots; strain needs two directions)'
                 : `εxx ${pct(fit.exx)}  εyy ${pct(fit.eyy)}  εxy ${pct(fit.exy)}`}</div>
@@ -262,6 +274,9 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
           <div style={S.hint}>Fits every position with the settings from Refine,
             then opens the orientation map and the strain maps.</div>
           <Check testid="vom-smooth" checked={smooth} onChange={setSmooth} label="Smooth strain (TV)" />
+          <Check testid="vom-second-crystal" checked={secondCrystal}
+            onChange={(on) => { setSecondCrystal(on); sendAction('vom_refine', { second_crystal: on }, windowId) }}
+            label="Fit a second crystal (overlaps, interfaces, twins)" />
           <Check testid="vom-solve-distortion" checked={solveDistortion}
             onChange={setSolveDistortion} label="Solve elliptical distortion" />
           <div style={S.hint}>Corrects the pattern's scale and ellipse from every

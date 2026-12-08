@@ -51,6 +51,11 @@ def phase_legend_key(result):
                 tuple(int(entry["color"][i:i + 2], 16) for i in (1, 3, 5)))
                for entry in legend]
     entries.append(("no fit", _UNFIT_COLOR))
+    return _legend_key(entries)
+
+
+def _legend_key(entries):
+    """``(rgba, labels)``: a colour swatch and a label per ``(text, rgb)``."""
     rows = len(entries)
     rgba = np.zeros((rows * _LEGEND_ROW_PX, _LEGEND_WIDTH_PX, 4), np.uint8)
     swatch = int(_LEGEND_WIDTH_PX * _LEGEND_SWATCH)
@@ -62,6 +67,64 @@ def phase_legend_key(result):
         labels.append({"x": (swatch + 14) / _LEGEND_WIDTH_PX,
                        "y": (row + 0.5) / rows, "text": text, "align": "left"})
     return rgba, labels
+
+
+#: Where no second crystal was found, darker than the unfit grey so the two
+#: read apart; and a twin of the first crystal, which is neither phase colour.
+_NO_SECOND_COLOR = (0x2A, 0x2C, 0x33)
+_TWIN_COLOR = (0xF3, 0x8B, 0xA8)
+
+
+def second_crystal_views(result) -> tuple:
+    """``(rgb_views, scalar_views)`` for a result with a second crystal: which
+    crystal it is (none, each phase, a twin of the first), its orientation,
+    its share of the matched intensity and its misorientation from the first.
+    Both empty without one."""
+    import dataclasses
+
+    from spyde.actions.vector_orientation_om import _PHASE_COLORS
+
+    second = getattr(result, "second_crystal", None)
+    if second is None:
+        return [], []
+    accepted = np.asarray(second.accepted, bool)
+    phase_idx = np.asarray(second.phase_idx, int)
+    twin = np.asarray(second.twin, bool)
+    which = np.empty(accepted.shape + (3,), np.uint8)
+    which[...] = _NO_SECOND_COLOR
+    for index in range(len(result.phases_meta or [])):
+        which[accepted & (phase_idx == index) & ~twin] = _PHASE_COLORS[index % len(_PHASE_COLORS)]
+    which[twin] = _TWIN_COLOR
+    shown = dataclasses.replace(result, quats=np.asarray(second.quats, np.float32),
+                                phase_idx=np.where(accepted, phase_idx, 0).astype(np.int16))
+    ipf = np.asarray(shown.ipf_color_map("z")).copy()
+    ipf[~accepted] = _NO_SECOND_COLOR
+    fraction = np.where(accepted, np.asarray(second.fraction, float), np.nan).astype(np.float32)
+    angle = np.where(accepted, np.asarray(second.misorientation_deg, float), np.nan).astype(np.float32)
+    return ([("2nd crystal", which), ("2nd IPF-Z", ipf)],
+            [("2nd fraction", fraction, (0.0, 0.6)),
+             ("2nd misorientation", angle, (0.0, 62.8))])
+
+
+def second_legend_key(result):
+    """The "2nd crystal" chip's key: each phase's share of the scan as a
+    second crystal, twins, and none."""
+    from spyde.actions.vector_orientation_om import _PHASE_COLORS
+
+    second = getattr(result, "second_crystal", None)
+    if second is None:
+        return None
+    accepted = np.asarray(second.accepted, bool)
+    phase_idx = np.asarray(second.phase_idx, int)
+    twin = np.asarray(second.twin, bool)
+    total = max(accepted.size, 1)
+    entries = [(f"{meta.get('name', index)}  {((accepted & (phase_idx == index) & ~twin).sum()) / total:.0%}",
+                _PHASE_COLORS[index % len(_PHASE_COLORS)])
+               for index, meta in enumerate(result.phases_meta or [])]
+    entries.append((f"twin  {twin.sum() / total:.0%}", _TWIN_COLOR))
+    entries.append((f"none  {(~accepted).sum() / total:.0%}", _NO_SECOND_COLOR))
+    return _legend_key(entries)
+
 
 def strain_note(result) -> str:
     """One line for the strain window: what the zero of the map means, and
