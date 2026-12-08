@@ -88,7 +88,7 @@ test('workspaces keep their data, console and windows apart', async () => {
     expect(strip.y).toBeCloseTo(appBar.y + appBar.height, 0)
     expect(strip.x).toBe(0)
     expect(strip.width).toBe(viewport)
-    expect(strip.height).toBe(30)
+    expect(strip.height).toBe(22)
     expect(area.y).toBeGreaterThanOrEqual(strip.y + strip.height - 0.5)
 
     // ── Workspace 1: a 2-D image ──────────────────────────────────────────

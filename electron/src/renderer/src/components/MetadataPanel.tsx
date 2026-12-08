@@ -302,7 +302,7 @@ const S: Record<string, React.CSSProperties> = {
     // is never clipped mid-group; past that the dock as a whole scrolls, which
     // is the worse of the two.
     flex: '0 1 auto', minHeight: 112, overflowY: 'auto',
-    padding: '6px 10px', borderBottom: '1px solid #1e1e2e',
+    padding: '5px 10px', borderBottom: '1px solid #1e1e2e',
   },
   strip: { display: 'flex', flexWrap: 'wrap', gap: 3, marginBottom: 6 },
   chip: {
