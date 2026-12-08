@@ -1,0 +1,1 @@
+Remove Background now shows its result: the window switches to the background-subtracted node instead of staying on the original data, a second pass works on the node on screen rather than the raw data, and it works on lazily loaded spectrum images.

@@ -17,7 +17,7 @@ torch = pytest.importorskip("torch")
 
 import hyperspy.api as hs
 
-from spyde.actions.background_action import bg_close, bg_open
+from spyde.actions.background_action import bg_apply, bg_close, bg_open
 from spyde.tests.migrated._async import call_on_loop, quiesce
 
 
@@ -325,3 +325,36 @@ class TestThePreviewFitsTheDisplayedSpectrum:
         drawn = np.array(wiz._line._entry()["data"])
         np.testing.assert_allclose(drawn, expected[0].astype(np.float32))
 
+
+
+class TestApply:
+    """Remove Background fits every position, subtracts into a new node, and
+    shows it. Adding the node without switching to it left the window on the
+    original data under a status line saying the background was removed."""
+
+    @pytest.mark.parametrize("lazy", [False, True])
+    def test_apply_shows_the_subtracted_node(self, window, lazy):
+        session = window["window"]
+        s = _spectrum_image()
+        session._add_signal(s.as_lazy() if lazy else s)
+        tree = window["signal_trees"][-1]
+        plot = next(iter(tree.signal_plots))
+        call_on_loop(session, lambda: bg_open(session, plot, {}))
+        assert quiesce(session)
+        wiz = tree._bg_wizard
+        _drag(session, wiz, _Event(20.0, 100.0, "pointer_up"))
+        source = wiz.signal
+
+        call_on_loop(session, lambda: bg_apply(session, plot, {}))
+        assert quiesce(session)
+
+        result = plot.plot_state.current_signal
+        assert result is not source, "the window still shows the original"
+        assert tree.get_node(result).parent is tree.get_node(source)
+        assert wiz.signal is result, "a second pass would fit the original"
+        removed = np.asarray(result.data, float)
+        x = wiz.axis()
+        # The background is all there is inside the window, so little is left.
+        inside = (x >= 20.0) & (x <= 100.0)
+        original = np.asarray(source.data, float)
+        assert np.abs(removed[..., inside]).max() < 0.05 * original[..., inside].max()

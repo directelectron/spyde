@@ -66,7 +66,10 @@ class BackgroundWizard(WizardController):
     # ── the signal ────────────────────────────────────────────────────────
     @property
     def signal(self):
-        return getattr(self.tree, "current_signal", None) or self.tree.root
+        """The node the window displays — after a first removal, that is the
+        subtracted one, and a second pass works on it."""
+        state = getattr(self.plot, "plot_state", None)
+        return getattr(state, "current_signal", None) or self.tree.root
 
     def axis(self) -> np.ndarray:
         return np.asarray(self.signal.axes_manager.signal_axes[0].axis, float)
@@ -291,20 +294,28 @@ class BackgroundWizard(WizardController):
                   "model": self.model_kind, "x0": float(lo), "x1": float(hi),
                   "status": status})
 
+    def clear_preview(self) -> None:
+        p1 = getattr(self.plot, "_plot1d", None)
+        try:
+            if p1 is not None and self._line is not None:
+                p1.remove_line(self._line)
+        except Exception as e:
+            log.debug("removing the background preview failed: %s", e)
+        self._line = None
+
     # ── teardown ──────────────────────────────────────────────────────────
     def remove(self) -> None:
         if self._closed:
             return
         self._closed = True
+        self.clear_preview()
         p1 = getattr(self.plot, "_plot1d", None)
         try:
-            if p1 is not None and self._line is not None:
-                p1.remove_line(self._line)
             if p1 is not None and self._widget is not None:
                 p1.remove_widget(self._widget.id)
         except Exception as e:
             log.debug("background teardown failed: %s", e)
-        self._line = self._widget = None
+        self._widget = None
         if getattr(self.tree, "_bg_wizard", None) is self:
             self.tree._bg_wizard = None
 
@@ -381,11 +392,12 @@ def bg_apply(session, plot, payload=None) -> None:
         emit_error("Remove Background: open the tool first")
         return
 
-    from spyde.actions.lifecycle import supersede
+    from spyde.actions.lifecycle import show_tree_node, supersede
     handle = supersede(getattr(wiz, "_apply_compute", None), tree)
     wiz._apply_compute = handle
 
     # Read on the main thread, where every handler edits them.
+    source = wiz.signal
     kind, window = wiz.model_kind, wiz.window or wiz.default_window()
     spectrum = wiz.current_spectrum()
 
@@ -393,7 +405,7 @@ def bg_apply(session, plot, payload=None) -> None:
         if handle.stopped:
             return None
         # One read of the scan: on a lazy signal each read is the whole file.
-        data = np.asarray(wiz.signal.data, float)
+        data = np.asarray(source.data, float)
         _spec, result, curve = wiz.fit_background(
             True, kind=kind, window=window, spectrum=spectrum, data=data)
         return data - curve.reshape(data.shape), result
@@ -404,17 +416,25 @@ def bg_apply(session, plot, payload=None) -> None:
             return
         subtracted, result = out
         try:
-            new = wiz.signal.deepcopy()
-            new.data = subtracted.astype(wiz.signal.data.dtype, copy=False)
+            data = subtracted.astype(source.data.dtype, copy=False)
+            if source._lazy:
+                # Lazy like its parent, so every reader of the tree treats
+                # the two nodes the same way; the blocks are already in memory.
+                import dask.array as da
+                data = da.from_array(data, chunks=source.data.chunks)
+            new = source._deepcopy_with_new_data(data)
             new.metadata.General.title = (
-                f"{getattr(wiz.signal.metadata.General, 'title', 'signal')} "
+                f"{getattr(source.metadata.General, 'title', 'signal')} "
                 f"− {kind} background")
-            tree.add_node(wiz.signal, new, "background removed")
+            tree.add_node(source, new, "background removed")
             tree.update_plot_states(new)
-            session._reemit_signal_tree(tree)
+            show_tree_node(wiz.plot, tree, new)
         except Exception as e:
             emit_error(f"Remove Background: could not add the result ({e})")
             return
+        # The preview is a background of the spectrum before the subtraction;
+        # the next drag fits the new node.
+        wiz.clear_preview()
         pct = 100.0 * result.convergence_rate
         ipc.emit_status(f"Background removed — {pct:.0f}% of positions converged")
         wiz.emit_state("Background removed into a new node.")
