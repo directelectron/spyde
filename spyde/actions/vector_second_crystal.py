@@ -21,6 +21,7 @@ correction is the pattern's, shared by both; strain is the first crystal's.
 from __future__ import annotations
 
 import copy
+import zlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -359,8 +360,10 @@ def second_for_one(fitter, first_map, peaks, first_phase, first_quat,
 
     correlation, index, clone = best_of(leftover)
     # The chance baseline: the same spots at random azimuths, seeded by the
-    # spots themselves so a position always draws the same baseline.
-    rng = np.random.default_rng(abs(hash(np.round(leftover[:, :2], 4).tobytes())) % (2 ** 32))
+    # spots themselves so a position always draws the same baseline — with a
+    # checksum, not hash(), which Python salts per process: the crosshair
+    # accepted a borderline second crystal in one session and not the next.
+    rng = np.random.default_rng(zlib.crc32(np.round(leftover[:, :2], 4).tobytes()))
     null = leftover.copy()
     spots = np.hypot(null[:, 0], null[:, 1]) >= delta
     lengths = np.hypot(null[spots, 0], null[spots, 1])

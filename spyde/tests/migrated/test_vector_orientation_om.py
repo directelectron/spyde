@@ -1416,6 +1416,22 @@ class TestTheSecondCrystal:
         fitter.second_crystal = False
         assert fitter.fit(vectors.at(0, 0)).second is None
 
+    def test_the_crosshair_baseline_is_the_same_in_every_session(self):
+        """The chance baseline is drawn from a seed the spots fix, the same in
+        any process: Python salts hash() per process."""
+        import subprocess
+        import sys
+        code = ("import numpy as np, zlib; a = np.round(np.array([[0.1, 0.2], [0.3, -0.4]]), 4); "
+                "print(np.random.default_rng(zlib.crc32(a.tobytes())).uniform())")
+        import inspect
+
+        import spyde.actions.vector_second_crystal as module
+        assert "zlib.crc32" in inspect.getsource(module.second_for_one)
+        runs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                               env=dict(os.environ, PYTHONHASHSEED=seed)).stdout
+                for seed in ("1", "2")}
+        assert len(runs) == 1
+
     def test_the_overlay_and_the_readout_carry_it(self, monkeypatch):
         import spyde.actions.vector_orientation_om as vom
         from spyde.actions.vector_overlay import DetectorPixels, quantem_orientation_fit
