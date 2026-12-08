@@ -172,6 +172,17 @@ def model_for_composition(signal, elements=None, *, prune: bool = True,
 
     kind = _signal_kind(signal)
     s = signal.deepcopy()
+    if kind == "EELS":
+        # A copy already, so the assumed angles stay out of the dataset.
+        from spyde.spectroscopy.edges import (
+            MissingMicroscopeParameters, assumed_angles,
+            missing_microscope_parameters,
+        )
+        missing = missing_microscope_parameters(s)
+        if missing:
+            raise MissingMicroscopeParameters(missing)
+        for entry in assumed_angles(s):
+            s.metadata.set_item(entry["key"], entry["value"])
 
     if elements:
         # Replace, not add: the signal may be a node made before an element was

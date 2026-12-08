@@ -53,12 +53,16 @@ interface EdgeItem {
   /** Belongs to an element the user declared in the Composition panel. */
   suggested: boolean
 }
+/** A microscope angle the dataset does not carry, and the value assumed. */
+interface AssumedAngle { key: string; label: string; value: number }
 interface EelsOffer {
   eels: boolean; exspy: boolean; edges: EdgeItem[]
-  microscope_missing: string[]; install_hint: string
+  microscope_missing: string[]; microscope_assumed: AssumedAngle[]
+  install_hint: string
 }
 const NO_EELS: EelsOffer = {
-  eels: false, exspy: false, edges: [], microscope_missing: [], install_hint: '',
+  eels: false, exspy: false, edges: [], microscope_missing: [],
+  microscope_assumed: [], install_hint: '',
 }
 
 /** How many non-suggested edges the picker lists before asking for a filter.
@@ -87,6 +91,9 @@ export function FitWizard({ caretPos, windowId, sendAction, onClose }: Props) {
   const [catalogue, setCatalogue] = React.useState<CatalogueItem[]>([])
   const [eels, setEels] = React.useState<EelsOffer>(NO_EELS)
   const [edgeFilter, setEdgeFilter] = React.useState('')
+  // An assumed angle being typed, sent when the box loses focus: each send
+  // writes the dataset's metadata and rebuilds the edge list.
+  const [angleEdits, setAngleEdits] = React.useState<Record<string, number>>({})
   const [components, setComponents] = React.useState<CompState[]>([])
   const [fitted, setFitted] = React.useState(false)
   const [status, setStatus] = React.useState('Add a component to begin.')
@@ -129,6 +136,7 @@ export function FitWizard({ caretPos, windowId, sendAction, onClose }: Props) {
       exspy: Boolean(d.exspy),
       edges: d.edges ?? [],
       microscope_missing: d.microscope_missing ?? [],
+      microscope_assumed: d.microscope_assumed ?? [],
       install_hint: d.install_hint ?? '',
     })
   })
@@ -185,6 +193,13 @@ export function FitWizard({ caretPos, windowId, sendAction, onClose }: Props) {
       : e.relevance === 'Major'))
   const shownEdges = otherEdges.slice(0, EDGE_LIMIT)
   const edgesBlocked = eels.microscope_missing.length > 0
+
+  const commitAngle = (key: string) => {
+    const value = angleEdits[key]
+    if (value === undefined) return
+    sendAction('fit_set_microscope', { key, value }, windowId)
+    setAngleEdits(({ [key]: _sent, ...rest }) => rest)
+  }
 
   const setParam = (component: string, parameter: string, value: number) =>
     sendAction('fit_set_param', { component, parameter, value }, windowId)
@@ -387,6 +402,36 @@ export function FitWizard({ caretPos, windowId, sendAction, onClose }: Props) {
                           Set the {eels.microscope_missing.join(', ')} in the
                           {' '}Metadata panel before adding an edge.
                         </span>
+                      )}
+
+                      {/* Only the beam energy blocks an edge. A missing
+                          angle is assumed for the model and shown here, so
+                          the number is visible and can be corrected. */}
+                      {eels.exspy && !edgesBlocked
+                        && eels.microscope_assumed.length > 0 && (
+                        <div data-testid="fit-edge-assumed"
+                          style={{ display: 'flex', flexWrap: 'wrap',
+                                   alignItems: 'center', gap: 8,
+                                   marginBottom: 4 }}>
+                          {eels.microscope_assumed.map((angle) => (
+                            <span key={angle.key}
+                              style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+                              onBlur={() => commitAngle(angle.key)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') (e.target as HTMLElement).blur()
+                              }}>
+                              <NumInput
+                                testid={`fit-assumed-${angle.key.split('.').pop()}`}
+                                value={angleEdits[angle.key] ?? angle.value}
+                                width={44} min={0} accept={(n) => n >= 0}
+                                label={angle.label} suffix="mrad"
+                                onChange={(n) => setAngleEdits(
+                                  (edits) => ({ ...edits, [angle.key]: n }))} />
+                              <span style={{ ...S.hint, color: '#f9e2af' }}>assumed</span>
+                            </span>
+                          ))}
+                          <span style={S.hint}>Only affects absolute quantification.</span>
+                        </div>
                       )}
 
                       {eels.exspy && !edgesBlocked && eels.edges.length === 0 && (

@@ -19,10 +19,12 @@ Three things make an edge unlike every other component in the picker:
   picker needs the subshell, which is why :func:`available_edges` exists.
 * **It needs the MICROSCOPE, not just the axis.** The GOS integral is
   evaluated at an effective collection angle derived from the beam energy and
-  the convergence/collection angles. Without them exspy raises
-  ``AttributeError('Acquisition_instrument')`` from inside ``model.append`` —
-  which is exactly the kind of failure a user cannot act on, so
-  :func:`missing_microscope_parameters` is checked FIRST and reported by name.
+  the convergence/collection angles. Only the beam energy is required: the two
+  angles scale the cross-section — absolute quantification — and barely change
+  the edge's shape, and a user often cannot find them out. A missing angle is
+  therefore ASSUMED (:data:`ASSUMED_ANGLES`) for the model only, never written
+  into the dataset, and a missing beam energy is reported by name
+  (:func:`missing_microscope_parameters`) before exspy fails on it.
 * **It only resolves ON a model.** ``EELSCLEdge("O_K").function(x)`` raises
   (``GoshGOS has no attribute energy_shift``) because the cross-section is
   integrated when the edge is appended to a model of a real EELS signal. So
@@ -43,15 +45,20 @@ from spyde.spectroscopy.composition import MissingExtra, _require_exspy
 
 log = logging.getLogger(__name__)
 
-#: The microscope geometry an ``EELSCLEdge`` needs, as ``(metadata key, label)``.
-#: The collection angle lives under the EELS detector, not next to the other
-#: two — a detail worth spelling out, because looking for it on ``TEM`` is why
-#: "the beam energy is set, so why is it still complaining" happens.
+#: What an ``EELSCLEdge`` cannot be built without, as ``(metadata key, label)``.
 MICROSCOPE_PARAMETERS = (
     ("Acquisition_instrument.TEM.beam_energy", "beam energy"),
-    ("Acquisition_instrument.TEM.convergence_angle", "convergence angle"),
+)
+
+#: The angles an edge's cross-section is integrated over, as
+#: ``(metadata key, label, assumed value in mrad)``. A missing one takes the
+#: assumed value — a parallel beam and a typical spectrometer aperture — in the
+#: model only. The collection angle lives under the EELS detector, not next to
+#: the other two.
+ASSUMED_ANGLES = (
+    ("Acquisition_instrument.TEM.convergence_angle", "convergence angle", 0.0),
     ("Acquisition_instrument.TEM.Detector.EELS.collection_angle",
-     "collection angle"),
+     "collection angle", 10.0),
 )
 
 
@@ -65,9 +72,9 @@ class MissingMicroscopeParameters(RuntimeError):
     def __init__(self, missing):
         self.missing = list(missing)
         super().__init__(
-            "an EELS edge needs the microscope geometry — set the "
+            "an EELS edge needs the "
             + ", ".join(self.missing)
-            + " in the Metadata panel (or call "
+            + " — set it in the Metadata panel (or call "
               "signal.set_microscope_parameters(...)) and try again")
 
 
@@ -97,29 +104,47 @@ def is_eels(signal) -> bool:
     return "EELS" in str(declared).upper()
 
 
-def missing_microscope_parameters(signal) -> list[str]:
-    """Human names of the microscope parameters this signal is missing.
-
-    Empty means an edge can be built. Anything else is the message to show —
-    a non-numeric or NaN value counts as missing, because exspy fails just as
-    hard on those as on an absent key and the user would have no idea why.
-    """
+def _has_number(signal, key: str) -> bool:
+    """A non-numeric or NaN value counts as absent: exspy fails just as hard on
+    those as on a missing key, and the user would have no idea why."""
     md = getattr(signal, "metadata", None)
-    if md is None:
-        return [label for _key, label in MICROSCOPE_PARAMETERS]
-    out = []
-    for key, label in MICROSCOPE_PARAMETERS:
-        try:
-            value = md.get_item(key, None)
-        except Exception:                                # pragma: no cover
-            value = None
-        try:
-            ok = value is not None and np.isfinite(float(value))
-        except (TypeError, ValueError):
-            ok = False
-        if not ok:
-            out.append(label)
-    return out
+    try:
+        value = md.get_item(key, None) if md is not None else None
+        return value is not None and bool(np.isfinite(float(value)))
+    except (TypeError, ValueError):
+        return False
+
+
+def missing_microscope_parameters(signal) -> list[str]:
+    """Human names of the microscope parameters that block an edge.
+
+    Empty means an edge can be built — the angles never block, see
+    :func:`assumed_angles`.
+    """
+    return [label for key, label in MICROSCOPE_PARAMETERS
+            if not _has_number(signal, key)]
+
+
+def assumed_angles(signal) -> list[dict]:
+    """The angles *signal* does not carry, with the values a model assumes."""
+    return [{"key": key, "label": label, "value": value}
+            for key, label, value in ASSUMED_ANGLES
+            if not _has_number(signal, key)]
+
+
+def with_assumed_angles(signal):
+    """*signal*, or a copy carrying the assumed angles if it lacks any.
+
+    The copy shares the data and owns its metadata, so the dataset itself is
+    never told an angle nobody measured. Build exspy models on this.
+    """
+    assumed = assumed_angles(signal)
+    if not assumed:
+        return signal
+    copy = signal._deepcopy_with_new_data(signal.data)
+    for entry in assumed:
+        copy.metadata.set_item(entry["key"], entry["value"])
+    return copy
 
 
 def _energy_range(signal) -> tuple[float, float]:
@@ -241,7 +266,7 @@ def edge_component_spec(signal, element_subshell: str):
     its own ``function``.
 
     Raises :class:`MissingExtra` without exspy and
-    :class:`MissingMicroscopeParameters` before the microscope is described.
+    :class:`MissingMicroscopeParameters` before the beam energy is set.
     Both are checked here rather than left to fail inside exspy, because the
     native failures (``ImportError``, ``AttributeError('Acquisition_instrument')``)
     say nothing a user can act on.
@@ -263,7 +288,8 @@ def edge_component_spec(signal, element_subshell: str):
     # `auto_add_edges=False` matters: with elements on the signal, the default
     # would populate the model with an edge per subshell and the spec read back
     # would be one of THOSE, not the edge asked for.
-    model = signal.create_model(auto_background=False, auto_add_edges=False)
+    model = with_assumed_angles(signal).create_model(
+        auto_background=False, auto_add_edges=False)
     while len(model):                                    # pragma: no cover
         model.remove(model[0])
     model.append(edge)
@@ -279,6 +305,7 @@ def edge_component_spec(signal, element_subshell: str):
     return ModelSpec.from_model(model).components[0]
 
 
-__all__ = ["MICROSCOPE_PARAMETERS", "MissingExtra",
-           "MissingMicroscopeParameters", "available_edges",
-           "edge_component_spec", "is_eels", "missing_microscope_parameters"]
+__all__ = ["ASSUMED_ANGLES", "MICROSCOPE_PARAMETERS", "MissingExtra",
+           "MissingMicroscopeParameters", "assumed_angles", "available_edges",
+           "edge_component_spec", "is_eels", "missing_microscope_parameters",
+           "with_assumed_angles"]

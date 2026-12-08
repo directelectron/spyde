@@ -1202,7 +1202,8 @@ def eels_offer(signal) -> dict:
     still arrive if the edge lookup goes wrong.
     """
     out = {"eels": False, "exspy": False, "edges": [],
-           "microscope_missing": [], "install_hint": ""}
+           "microscope_missing": [], "microscope_assumed": [],
+           "install_hint": ""}
     try:
         from spyde.drawing.toolbars.plot_control_toolbar import (
             install_hint, package_available,
@@ -1222,6 +1223,7 @@ def eels_offer(signal) -> dict:
     out["exspy"] = True
     try:
         out["microscope_missing"] = eels_edges.missing_microscope_parameters(signal)
+        out["microscope_assumed"] = eels_edges.assumed_angles(signal)
     except Exception as e:                                # pragma: no cover
         log.debug("reading the microscope parameters failed: %s", e)
     try:
@@ -1719,6 +1721,39 @@ def fit_set_param(session, plot, payload) -> None:
     wiz.update_widgets()      # MOVE, do not rebuild — see update_widgets
     wiz.redraw()              # ...and AFTER the handles, see _on_widget_drag
     wiz.emit_state()
+
+
+def fit_set_microscope(session, plot, payload) -> None:
+    """The user typed a microscope parameter into the edge section.
+
+    Written into the dataset's metadata, because the user said it: until then
+    an angle is only assumed, for the model, and the dataset is left alone.
+    Edges added from now on are integrated with it.
+    """
+    wiz, _tree = _wizard(session, plot)
+    if wiz is None:
+        return
+    from spyde.spectroscopy import edges as eels_edges
+    p = payload or {}
+    labels = {key: label for key, label in eels_edges.MICROSCOPE_PARAMETERS}
+    labels.update({key: label for key, label, _value in eels_edges.ASSUMED_ANGLES})
+    key = p.get("key")
+    if key not in labels:
+        emit_error(f"Fit: {key!r} is not a microscope parameter an edge uses")
+        return
+    try:
+        value = float(p["value"])
+    except (KeyError, TypeError, ValueError):
+        return
+    if not math.isfinite(value) or value < 0:
+        emit_error(f"Fit: the {labels[key]} must be a number of at least 0")
+        return
+    wiz.signal.metadata.set_item(key, value)
+    # The current generation, not a new one: a new one would drop a fit in
+    # flight.
+    _send_catalogue(session, wiz, wiz.plot, getattr(wiz.tree, wiz._gen_key))
+    wiz.emit_state(f"Set the {labels[key]} to {value:g}; edges added from now "
+                   f"on use it.")
 
 
 def fit_tune(session, plot, payload=None) -> None:

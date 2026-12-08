@@ -27,6 +27,7 @@ _SPYDE_STAGED_HANDLERS: dict[str, str] = {
     "fit_add_component":    "spyde.actions.fit_action.fit_add_component",
     "fit_remove_component": "spyde.actions.fit_action.fit_remove_component",
     "fit_set_param":        "spyde.actions.fit_action.fit_set_param",
+    "fit_set_microscope":   "spyde.actions.fit_action.fit_set_microscope",
     "fit_tune":             "spyde.actions.fit_action.fit_tune",
     "fit_run":              "spyde.actions.fit_action.fit_run",
     "fit_commit":           "spyde.actions.fit_action.fit_commit",

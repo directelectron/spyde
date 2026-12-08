@@ -31,6 +31,7 @@ from spyde.spectroscopy.quantify import (
 from spyde.spectroscopy.eels_batch import onset_energies, prepare_eels_edges
 from spyde.spectroscopy.edges import (
     MissingMicroscopeParameters,
+    assumed_angles,
     available_edges,
     edge_component_spec,
     is_eels,
@@ -41,4 +42,5 @@ __all__ = ["model_for_composition", "prune_to_range", "MissingExtra",
            "prepare_eels_edges", "onset_energies",
            "element_intensity_maps", "quantify", "quantify_result",
            "available_edges", "edge_component_spec", "is_eels",
-           "missing_microscope_parameters", "MissingMicroscopeParameters"]
+           "missing_microscope_parameters", "MissingMicroscopeParameters",
+           "assumed_angles"]

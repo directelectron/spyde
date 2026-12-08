@@ -165,8 +165,10 @@ def prepare_eels_edges(spec: ModelSpec, signal, *, fit_onset: bool = True,
     or *fit_onset* False to pin each edge at its tabulated onset — both are
     ordinary "hold this parameter" choices, not a different model.
     """
+    from spyde.spectroscopy.edges import with_assumed_angles
+
     x, x0, dx = _axis(signal)
-    model = spec.to_model(signal)
+    model = spec.to_model(with_assumed_angles(signal))
     by_name = {c.name: c for c in model}
 
     out, prepared, skipped, coeffs = [], [], [], {}
