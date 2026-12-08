@@ -258,13 +258,13 @@ def vom_generate_library(session, plot, payload) -> None:
             vecs = tree.diffraction_vectors
             phases = [phase_from_cif(p) for p in cif_paths]
             names = [str(p.name) for p in phases]
-            recip_r = _reciprocal_radius(root)
             # No diffsims library: the matcher samples zone axes from the
             # crystal itself and leaves the in-plane angle to an FFT, so a
             # library of per-orientation template spots is not something it
             # reads. Building one anyway cost about 17 s of every Generate.
             from spyde.reciprocal_units import vector_unit_factor
             factor = vector_unit_factor(vecs, root)
+            recip_r = vector_reach(vecs, factor, _reciprocal_radius(root))
 
             # Activate the LIVE refine overlay: the fitted template (green) over
             # the measured vectors (red) under the crosshair (Qt parity). The
@@ -363,6 +363,30 @@ def vom_generate_library(session, plot, payload) -> None:
 
     from spyde.actions.lifecycle import run_on_worker
     run_on_worker(session, _work, name="vom-generate-library")
+
+
+def vector_reach(vectors, inverse_angstrom_factor: float, fallback: float) -> float:
+    """The largest |g|, in Å⁻¹, a found vector can have: the farthest corner
+    of the vectors' own pattern axes from the zero beam.
+
+    The library has to reach it. Sized to the pattern's smallest half-width
+    instead, as a template library for a whole pattern is, it left every
+    vector in the corners with no reflection to pair with: on a layered Cu-Nb
+    scan a fifth of the unmatched spots, and a coarser orientation map for it
+    (median neighbour misorientation 5.1° against 3.7° reaching the corner).
+    *fallback* (Å⁻¹) is used when the vectors carry no axes of their own.
+    """
+    axes = list(getattr(vectors, "sig_axes", None) or [])[:2]
+    if len(axes) < 2:
+        return float(fallback)
+    try:
+        ends = [(float(axis.offset), float(axis.offset) + (int(axis.size) - 1) * float(axis.scale))
+                for axis in axes]
+    except (TypeError, ValueError, AttributeError):
+        return float(fallback)
+    corner = max(np.hypot(x, y) for x in ends[0] for y in ends[1])
+    reach = float(corner) * float(inverse_angstrom_factor)
+    return reach if np.isfinite(reach) and reach > 0 else float(fallback)
 
 
 def _coarsened_step_note(fitter, phases, requested_step: float) -> str | None:

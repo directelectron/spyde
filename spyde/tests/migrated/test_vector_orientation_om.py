@@ -763,6 +763,49 @@ def _fit(vectors, phase, solve_distortion, calibration=None):
         params={"solve_distortion": solve_distortion}, calibration=calibration)
 
 
+class TestTheLibraryReachesEveryVector:
+    """Every found vector needs reflections that can reach it, the ones in the
+    pattern's corners included."""
+
+    def test_the_reach_is_the_farthest_corner(self):
+        from spyde.actions.vector_orientation_om import vector_reach
+        axis = types.SimpleNamespace(offset=-1.0, scale=0.01, size=201)   # -1 .. +1
+        vectors = types.SimpleNamespace(sig_axes=[axis, axis])
+        assert vector_reach(vectors, 1.0, 1.0) == pytest.approx(np.sqrt(2.0))
+        assert vector_reach(vectors, 0.1, 0.1) == pytest.approx(0.1 * np.sqrt(2.0))
+
+    def test_an_off_centre_pattern_reaches_its_far_corner(self):
+        from spyde.actions.vector_orientation_om import vector_reach
+        x = types.SimpleNamespace(offset=-0.5, scale=0.01, size=151)      # -0.5 .. +1
+        y = types.SimpleNamespace(offset=-1.0, scale=0.01, size=201)      # -1 .. +1
+        vectors = types.SimpleNamespace(sig_axes=[x, y])
+        assert vector_reach(vectors, 1.0, 0.5) == pytest.approx(np.sqrt(2.0))
+
+    def test_vectors_without_axes_use_the_fallback(self):
+        from spyde.actions.vector_orientation_om import vector_reach
+        assert vector_reach(types.SimpleNamespace(sig_axes=None), 1.0, 0.9) == 0.9
+
+    def test_generate_builds_the_library_to_the_corner(self, monkeypatch):
+        import spyde.torch_device as _gpu
+        from spyde.actions.vector_orientation_om import vom_generate_library
+
+        monkeypatch.setattr(_gpu, "select_device", lambda: None)
+        session = make_session()
+        try:
+            vtree = _make_vectors_tree(session)
+            vplot = _signal_plot(session, vtree)
+            vom_generate_library(session, vplot, {
+                "cif_path": CIF, "accelerating_voltage": 200.0,
+                "resolution": 12.0, "minimum_intensity": 1e-4,
+            })
+            assert _wait(lambda: getattr(vtree, "_vom_wizard", None) is not None
+                         and vtree._vom_wizard.fitter is not None)
+            # The fixture's pattern spans ±12 nm⁻¹ = ±1.2 Å⁻¹ on both axes.
+            assert vtree._vom_wizard.recip_r == pytest.approx(1.2 * np.sqrt(2.0), rel=0.03)
+        finally:
+            close_session(session)
+
+
 class TestTheEllipticalDistortionIsSolved:
     """Projector lenses leave a pattern elliptical, along any direction, and
     off-scale. That slides every row of reflections off its template and
