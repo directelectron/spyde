@@ -36,7 +36,7 @@ import numpy as np
 
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from de_shell.actions.wizard import WizardController
-from de_shell.ipc import emit, emit_status
+from de_shell.ipc import emit, emit_progress, emit_status
 from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
@@ -178,10 +178,13 @@ class EbsdWizard(WizardController):
         differently, and the crosshair preview would stop predicting the map
         (:mod:`de_ebsd.pipeline.ebsd.preprocess`).
         """
+        # float32 throughout: every consumer (the matmul, the refinement, the
+        # background pass) computes in float32, so a float64 copy here only
+        # doubled the memory of every block for digits that are discarded.
         if self.background in (None, "none"):
-            return np.asarray(patterns, float)
+            return np.asarray(patterns, np.float32)
         from de_ebsd.pipeline.ebsd.preprocess import remove_background
-        arr = np.asarray(patterns, float)
+        arr = np.asarray(patterns, np.float32)
         single = arr.ndim == 2
         if single:
             arr = arr[None]
@@ -566,86 +569,11 @@ def ebsd_run(session, plot, payload) -> None:
     run_on_worker(session, _work, name="ebsd-run")
 
 
-# torch's CUDA backward is not something to run from several dask threads at
-# once on Windows (CLAUDE.md, GPU Computing). Indexing is a forward matmul and
-# parallelises freely; refinement takes this lock, which costs nothing real —
+# Refinement takes this lock: a second EBSD run (another scan's wizard) would
+# otherwise run torch's CUDA backward from two threads at once, which is not
+# something to do on Windows (CLAUDE.md, GPU Computing). It costs nothing real —
 # the GPU serialises those kernels anyway.
 _REFINE_LOCK = threading.Lock()
-
-
-def _index_chunk(block, wiz, keep, refine, steps, dict_euler):
-    """One navigation chunk → ``(by, bx, 3 + 1 + keep)``.
-
-    Runs on a dask worker thread with only this chunk's patterns in hand.
-    Packed into one array rather than returned as a tuple because that is what
-    ``map_blocks`` can express; float64 so the dictionary indices riding in the
-    tail stay exact.
-    """
-    from de_ebsd.pipeline.ebsd.indexing import dictionary_index
-
-    by, bx = block.shape[:2]
-    out = np.zeros((by, bx, 4 + keep), np.float64)
-    if by == 0 or bx == 0:
-        return out
-
-    corrected = wiz.correct(np.asarray(block, np.float32))
-    res = dictionary_index(corrected, wiz.indexer, keep=keep)
-    eul = dict_euler[res.best].reshape(by, bx, 3)
-    sc = res.best_score.reshape(by, bx)
-
-    if refine:
-        from de_ebsd.pipeline.ebsd.refine import refine_orientations
-        with _REFINE_LOCK:
-            ref = refine_orientations(
-                corrected, eul, detector=wiz.detector, pc=wiz.pc,
-                reflectors=wiz.reflectors, background_sigma=wiz.sim_sigma,
-                steps=steps, **wiz.geometry)
-        eul = ref.euler_map((by, bx))
-        sc = ref.score.reshape(by, bx)
-
-    out[..., :3] = eul
-    out[..., 3] = sc
-    out[..., 4:] = res.indices.reshape(by, bx, keep)
-    return out
-
-
-def _packed_index_graph(scan, wiz, *, keep, refine, steps):
-    """The lazy per-chunk index (+ refine) over the whole scan."""
-    nav_chunks = (scan.chunks[0], scan.chunks[1])
-    return scan.map_blocks(
-        _index_chunk, wiz, keep, refine, steps, wiz.euler,
-        dtype=np.float64, drop_axis=[2, 3], new_axis=[2],
-        chunks=nav_chunks + ((4 + keep,),),
-    )
-
-
-def _adp_chunk(block, *, wiz):
-    """Average dot-product map for one HALOED navigation chunk."""
-    from de_ebsd.pipeline.ebsd.preprocess import average_dot_product_map
-
-    if block.shape[0] == 0 or block.shape[1] == 0:
-        return np.zeros(block.shape[:2], np.float32)
-    return average_dot_product_map(
-        wiz.correct(np.asarray(block, np.float32))).astype(np.float32)
-
-
-def _adp_graph(scan, wiz):
-    """The lazy ADP map — ``map_overlap`` with a one-position halo, so a
-    chunk's edge rows still see the neighbours that live in the next chunk.
-
-    The module-level form, with *wiz* bound in: ``Array.map_overlap`` takes
-    ``depth`` as its second positional argument, so an extra positional here
-    collides with it.
-    """
-    import dask.array as da
-    from functools import partial
-
-    return da.map_overlap(
-        partial(_adp_chunk, wiz=wiz), scan,
-        depth={0: 1, 1: 1, 2: 0, 3: 0}, boundary="none", trim=True,
-        dtype=np.float32, drop_axis=[2, 3],
-        chunks=(scan.chunks[0], scan.chunks[1]),
-    )
 
 
 def _compute_nav_chunks(lazy, stopped, *, on_chunk=None, label="computing"):
@@ -705,16 +633,375 @@ def _compute_nav_chunks(lazy, stopped, *, on_chunk=None, label="computing"):
     return None if stopped[0] else out
 
 
+#: Float32 bytes of patterns in one block: the frame-memory rule's ~64 MB
+#: buffer. Two blocks are ever in host memory (one indexing, one loading).
+BLOCK_BYTES = 64 << 20
+
+#: Elements of one ``(patterns, reflectors, pixels)`` refinement intermediate.
+#: Autograd keeps several of them per step, so a whole block refined at once
+#: would need gigabytes of device memory (4096 patterns of 60x60 against 13
+#: reflectors already took 3.9 GB); refined in batches of this size it stays a
+#: few hundred MB whatever the block.
+_REFINE_ELEMENTS = 1 << 25
+
+#: Refinement steps between stop checks.
+_REFINE_YIELD_EVERY = 4
+
+
+class _Stopped(BaseException):
+    """Raised from the refinement's yield hook to abandon it mid-batch.
+
+    A BaseException because ``refine_orientations`` swallows an ``Exception``
+    from the hook (a failing UI callback must not kill a refinement); a stop is
+    the one thing that has to get out."""
+
+
+def _scan_source(signal):
+    """The scan as something a block can be sliced from without reading the
+    rest: the eager array itself (a block is a view), or the lazy dask array
+    with its stored navigation chunking untouched.
+
+    The one rechunk is along the SIGNAL axes, when a reader split a pattern
+    across chunks: a block must hold whole patterns, and merging those chunks
+    is the only way to get them.
+    """
+    data = signal.data
+    if not getattr(signal, "_lazy", False):
+        return np.asarray(data)
+    if any(len(c) > 1 for c in data.chunks[-2:]):
+        log.warning("EBSD patterns are split across chunks %s — merging the "
+                    "signal axes so a block holds whole patterns",
+                    tuple(data.chunks[-2:]))
+        data = data.rechunk(data.chunks[:-2] + tuple(data.shape[-2:]))
+    return data
+
+
+def _split_sizes(size: int, most: int) -> list[int]:
+    """*size* split into near-equal pieces of at most *most*."""
+    pieces = max(1, -(-int(size) // max(1, int(most))))
+    base, extra = divmod(int(size), pieces)
+    return [base + (1 if i < extra else 0) for i in range(pieces)]
+
+
+def _block_plan(nav_chunks, pattern_pixels: int,
+                budget_bytes: int | None = None) -> list[tuple[slice, slice]]:
+    """The navigation blocks a scan is indexed in, in order.
+
+    Storage-aligned: a stored chunk is only ever SPLIT, never merged or
+    shifted, so a block reads from exactly one stored chunk. A stored chunk
+    whose patterns fit the budget is one block; a bigger one is cut into bands
+    of whole stored rows (the map fills top to bottom), and a single row
+    bigger than the budget into pieces of that row. An eager scan is one
+    stored chunk.
+    """
+    budget = int(budget_bytes if budget_bytes is not None else BLOCK_BYTES)
+    most = max(1, budget // max(1, int(pattern_pixels) * 4))
+    row_chunks, col_chunks = (tuple(int(c) for c in axis) for axis in nav_chunks)
+    blocks = []
+    y0 = 0
+    for height in row_chunks:
+        x0 = 0
+        for width in col_chunks:
+            if width <= most:
+                rows, cols = _split_sizes(height, most // width), [width]
+            else:
+                rows, cols = [1] * height, _split_sizes(width, most)
+            y = y0
+            for h in rows:
+                x = x0
+                for w in cols:
+                    blocks.append((slice(y, y + h), slice(x, x + w)))
+                    x += w
+                y += h
+            x0 += width
+        y0 += height
+    return blocks
+
+
+def _read_block(source, nav_slice) -> np.ndarray:
+    """One block's patterns as float32 — the one host copy a block makes.
+
+    The synchronous scheduler on purpose: a block is (part of) one stored
+    chunk, so there is nothing for a thread pool to run in parallel, and this
+    already runs on the loader thread."""
+    block = source[nav_slice]
+    if hasattr(block, "compute"):
+        block = block.compute(scheduler="sync")
+    return np.asarray(block, np.float32)
+
+
+class _AdpStitcher:
+    """The average-dot-product map, assembled block by block.
+
+    The ADP compares each position with its four neighbours, so it is the one
+    quantity a block cannot finish alone. It is a sum over neighbour PAIRS, so
+    the pairs inside a block are computed with the block, and the pairs that
+    straddle two blocks from the edge patterns each block leaves behind: no
+    second pass over the scan, and no halo read across a stored chunk
+    boundary. An edge is dropped once every neighbour of its block has used it,
+    so what is held is about one band of edge rows.
+
+    Same normalisation and the same arithmetic as
+    ``de_ebsd.pipeline.ebsd.preprocess.average_dot_product_map``.
+    """
+
+    def __init__(self, nav_shape, blocks, device):
+        ny, nx = nav_shape
+        self.nav_shape = (ny, nx)
+        self.blocks = list(blocks)
+        self.device = device
+        self.horizontal = np.full((ny, max(nx - 1, 0)), np.nan, np.float32)
+        self.vertical = np.full((max(ny - 1, 0), nx), np.nan, np.float32)
+        self.edges: dict[int, dict] = {}
+        self.done: set[int] = set()
+        # Blocks sharing an edge, looked up by the coordinate the edge sits on
+        # so a scan of many small stored chunks is not a pairwise sweep.
+        by_x, by_y = {}, {}
+        for i, (ys, xs) in enumerate(self.blocks):
+            by_x.setdefault(xs.start, []).append(i)
+            by_y.setdefault(ys.start, []).append(i)
+        self.neighbours = {i: [] for i in range(len(self.blocks))}
+        for i, (ys, xs) in enumerate(self.blocks):
+            for j in by_x.get(xs.stop, ()):            # to the right
+                other = self.blocks[j][0]
+                if ys.start < other.stop and other.start < ys.stop:
+                    self.neighbours[i].append(j)
+                    self.neighbours[j].append(i)
+            for j in by_y.get(ys.stop, ()):            # below
+                other = self.blocks[j][1]
+                if xs.start < other.stop and other.start < xs.stop:
+                    self.neighbours[i].append(j)
+                    self.neighbours[j].append(i)
+
+    def add(self, index: int, corrected: np.ndarray) -> None:
+        """Fold in one block's background-corrected patterns."""
+        import torch
+        from de_ebsd.pipeline.ebsd._device import resolve_dtype
+        from spyde.device_lock import accelerator_lock
+
+        ys, xs = self.blocks[index]
+        by, bx = corrected.shape[:2]
+        tdtype = getattr(torch, resolve_dtype(self.device, "float32"))
+        with accelerator_lock(self.device):
+            t = torch.as_tensor(corrected.reshape(by, bx, -1), dtype=tdtype,
+                                device=self.device)
+            t = t - t.mean(-1, keepdim=True)
+            t = t / t.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+            if bx > 1:
+                self.horizontal[ys, xs.start:xs.stop - 1] = \
+                    (t[:, :-1] * t[:, 1:]).sum(-1).cpu().numpy()
+            if by > 1:
+                self.vertical[ys.start:ys.stop - 1, xs] = \
+                    (t[:-1] * t[1:]).sum(-1).cpu().numpy()
+            self.edges[index] = {
+                "top": t[0].cpu().numpy(), "bottom": t[-1].cpu().numpy(),
+                "left": t[:, 0].cpu().numpy(), "right": t[:, -1].cpu().numpy(),
+            }
+        self.done.add(index)
+        for other in self.neighbours[index]:
+            if other in self.done:
+                self._pair(index, other)
+        for block in [index] + self.neighbours[index]:
+            if block in self.edges and all(n in self.done
+                                           for n in self.neighbours[block]):
+                del self.edges[block]
+
+    def _pair(self, a: int, b: int) -> None:
+        """The dot products across the boundary between two finished blocks."""
+        (ya, xa), (yb, xb) = self.blocks[a], self.blocks[b]
+        if xb.start == xa.stop or xa.start == xb.stop:          # side by side
+            if xa.start == xb.stop:
+                a, b, (ya, xa), (yb, xb) = b, a, (yb, xb), (ya, xa)
+            y0, y1 = max(ya.start, yb.start), min(ya.stop, yb.stop)
+            right = self.edges[a]["right"][y0 - ya.start:y1 - ya.start]
+            left = self.edges[b]["left"][y0 - yb.start:y1 - yb.start]
+            self.horizontal[y0:y1, xa.stop - 1] = (right * left).sum(-1)
+        else:                                                    # one above
+            if ya.start == yb.stop:
+                a, b, (ya, xa), (yb, xb) = b, a, (yb, xb), (ya, xa)
+            x0, x1 = max(xa.start, xb.start), min(xa.stop, xb.stop)
+            bottom = self.edges[a]["bottom"][x0 - xa.start:x1 - xa.start]
+            top = self.edges[b]["top"][x0 - xb.start:x1 - xb.start]
+            self.vertical[ya.stop - 1, x0:x1] = (bottom * top).sum(-1)
+
+    def result(self) -> np.ndarray | None:
+        """The map, once every block is in; None before."""
+        if len(self.done) < len(self.blocks):
+            return None
+        ny, nx = self.nav_shape
+        total = np.zeros((ny, nx), np.float32)
+        count = np.zeros((ny, nx), np.float32)
+        total[:, 1:] += self.horizontal
+        total[:, :-1] += self.horizontal
+        total[1:, :] += self.vertical
+        total[:-1, :] += self.vertical
+        count[:, 1:] += 1.0
+        count[:, :-1] += 1.0
+        count[1:, :] += 1.0
+        count[:-1, :] += 1.0
+        return total / np.maximum(count, 1.0)
+
+
+class _IndexFill:
+    """What a run has produced so far: every position's orientation, score and
+    dictionary matches, which positions are done, and the ADP map."""
+
+    def __init__(self, nav_shape, keep):
+        ny, nx = nav_shape
+        self.euler = np.zeros((ny, nx, 3), np.float64)
+        self.score = np.zeros((ny, nx), np.float32)
+        self.indices = np.zeros((ny, nx, keep), np.int64)
+        self.done = np.zeros((ny, nx), bool)
+        self.adp = None
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.done.all())
+
+
+def _refine_batch(wiz) -> int:
+    """Patterns per refinement batch, from the device-memory budget."""
+    pixels = int(np.prod(wiz.detector))
+    bands = max(1, len(getattr(wiz.reflectors, "normals", ())))
+    return max(1, _REFINE_ELEMENTS // (pixels * bands))
+
+
+def _index_blocks(source, blocks, wiz, *, keep, refine, steps, stopped,
+                  on_block=None, on_progress=None) -> _IndexFill:
+    """Index (and optionally refine) the scan block by block.
+
+    A loader thread reads the next block while this thread corrects, indexes
+    and refines the current one on the device, so at most two blocks are in
+    host memory and the read hides behind the GPU. Each block goes to
+    *on_block* ``(nav_slice, euler)`` as soon as it is indexed and again after
+    every refinement batch, so the map fills in at matmul speed and then
+    sharpens; the position count goes to *on_progress* ``(done, total)``.
+
+    The stop flag is polled between blocks, between the indexer's tiles and
+    every few refinement steps. A stop keeps every finished block; the one in
+    hand is dropped, so nothing half-refined is reported as done.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from de_ebsd.pipeline.ebsd.indexing import dictionary_index
+
+    ny = max(b[0].stop for b in blocks)
+    nx = max(b[1].stop for b in blocks)
+    fill = _IndexFill((ny, nx), keep)
+    device = getattr(wiz.indexer, "device", None)
+    if device is None:
+        from de_ebsd.pipeline.ebsd._device import default_device
+        device = default_device()
+    adp = _AdpStitcher((ny, nx), blocks, device)
+    total, finished = ny * nx, 0
+
+    simulator, batch = None, 0
+    if refine:
+        from de_ebsd.pipeline.ebsd.refine import BandSimulator
+        # Built once for the run, not per block: it uploads the detector
+        # directions and the reflectors to the device.
+        simulator = BandSimulator(wiz.detector, wiz.pc, reflectors=wiz.reflectors,
+                                  background_sigma=wiz.sim_sigma, device=device,
+                                  **wiz.geometry)
+        batch = _refine_batch(wiz)
+
+    def _check_stop():
+        if stopped[0]:
+            raise _Stopped()
+
+    def _report(nav_slice, euler):
+        if on_block is not None:
+            try:
+                on_block(nav_slice, euler)
+            except Exception as e:
+                log.debug("EBSD block callback failed: %s", e)
+
+    loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ebsd-read")
+    try:
+        pending = loader.submit(_read_block, source, blocks[0]) if blocks else None
+        for index, nav_slice in enumerate(blocks):
+            if stopped[0]:
+                break
+            raw = pending.result()
+            # The ring: the next block loads while this one is on the device.
+            pending = (loader.submit(_read_block, source, blocks[index + 1])
+                       if index + 1 < len(blocks) else None)
+            by, bx = raw.shape[:2]
+
+            corrected = wiz.correct(raw)
+            del raw
+            found = dictionary_index(corrected, wiz.indexer, keep=keep,
+                                     stopped_flag=stopped)
+            if found is None:
+                break
+            euler = np.asarray(wiz.euler)[found.best].reshape(by, bx, 3)
+            score = found.best_score.reshape(by, bx)
+
+            if refine:
+                _report(nav_slice, euler)        # the indexed answer, at once
+                flat = corrected.reshape(by * bx, *corrected.shape[2:])
+                start = euler.reshape(-1, 3)
+                refined_euler = start.copy()      # indexed until refined
+                refined_score = np.empty(by * bx, np.float32)
+                try:
+                    from de_ebsd.pipeline.ebsd.refine import refine_orientations
+                    for lo in range(0, by * bx, batch):
+                        _check_stop()
+                        hi = min(by * bx, lo + batch)
+                        with _REFINE_LOCK:
+                            refined = refine_orientations(
+                                flat[lo:hi], start[lo:hi], simulator=simulator,
+                                device=device, steps=steps,
+                                on_yield=_check_stop,
+                                yield_every=_REFINE_YIELD_EVERY)
+                        refined_euler[lo:hi] = refined.euler
+                        refined_score[lo:hi] = refined.score
+                        # The block sharpens batch by batch on the map.
+                        _report(nav_slice, refined_euler.reshape(by, bx, 3))
+                        if on_progress is not None:
+                            on_progress(finished + hi, total)
+                except _Stopped:
+                    break
+                euler = refined_euler.reshape(by, bx, 3)
+                score = refined_score.reshape(by, bx)
+
+            if adp is not None:
+                try:
+                    adp.add(index, corrected)
+                except Exception as e:
+                    # A quality map, not the result: the run goes on without it.
+                    log.debug("EBSD ADP map failed: %s", e)
+                    adp = None
+            del corrected
+            fill.euler[nav_slice] = euler
+            fill.score[nav_slice] = score
+            fill.indices[nav_slice] = found.indices.reshape(by, bx, -1)
+            fill.done[nav_slice] = True
+            finished += by * bx
+            if not refine:                       # refined: already shown
+                _report(nav_slice, euler)
+            if on_progress is not None:
+                on_progress(finished, total)
+    finally:
+        # Never waits on a read that nobody will use: a stop leaves at most the
+        # one prefetched block, which is dropped.
+        loader.shutdown(wait=False, cancel_futures=True)
+
+    fill.adp = adp.result() if adp is not None else None
+    return fill
+
+
 def _run_indexing(session, tree, wiz, *, keep, refine, steps):
     """Whole-field index (+ optional refine) → the IPF window. Synchronous;
     call from a worker."""
     from de_ebsd.pipeline.ebsd.crystal_map import orientation_similarity_map
-    from de_ebsd.pipeline.ebsd.indexing import dictionary_index
-    from de_ebsd.pipeline.ebsd.preprocess import average_dot_product_map
 
     root = tree.root
     ny, nx = _nav_shape(root)
-    scan = _lazy_scan(root)
+    source = _scan_source(root)
+    # A lazy scan's stored chunking; an eager one is a single stored chunk.
+    nav_chunks = (((ny,), (nx,)) if isinstance(source, np.ndarray)
+                  else source.chunks[:2])
+    blocks = _block_plan(nav_chunks, int(np.prod(_detector_shape(root))))
 
     ipf_tree = _open_ipf_window(session, root, ny, nx)
     # Closing EITHER the source or the result window stops the run — an index
@@ -726,50 +1013,18 @@ def _run_indexing(session, tree, wiz, *, keep, refine, steps):
         if t is not None and hasattr(t, "register_cancel"):
             t.register_cancel(flag=stopped)
 
+    label = "EBSD: refining" if refine else "EBSD: indexing"
+
+    def _progress(done, total):
+        emit_progress(int(done), int(total), "EBSD indexing")
+        emit_status(f"{label}… {int(100 * done / max(total, 1))}%")
+
     try:
         painter = _ProgressivePainter(session, ipf_tree, wiz, (ny, nx), wiz.euler)
-        # ONE lazy graph over the chunked scan: per nav chunk, correct →
-        # index → optionally refine, packed into (by, bx, 3 euler + 1 score +
-        # keep indices). Nothing here reads anything; the patterns only ever
-        # exist a chunk at a time, inside the worker that is using them.
-        packed = _packed_index_graph(scan, wiz, keep=keep, refine=refine,
-                                     steps=steps)
-        results = _compute_nav_chunks(
-            packed, stopped,
-            on_chunk=lambda blk, sl: painter.paint(blk[..., :3], sl),
-            label="indexing")
-        if results is None:
-            if not getattr(tree, "_spyde_closed", False) and not stopped[0]:
-                emit_error("EBSD: indexing returned no result")
-            return None
-
-        euler = np.ascontiguousarray(results[..., :3], np.float64)
-        score = np.ascontiguousarray(results[..., 3], np.float32)
-        indices = results[..., 4:].reshape(ny * nx, -1).astype(np.int64)
-
-        # The ADP map is the ONE stage that is not per-pattern: it compares
-        # each position with its four neighbours, so it goes through
-        # map_overlap with a one-position halo rather than plain map_blocks —
-        # otherwise the rows either side of every chunk boundary would be
-        # computed against nothing and the map would show faint seams.
-        # Computed whole (the scheduler still runs the chunks in parallel and
-        # still only holds a chunk of patterns at a time); its output is one
-        # small map, so there is nothing to fill in progressively.
-        emit_status("EBSD: quality maps…")
-        adp = None
-        if not stopped[0]:
-            try:
-                adp = np.asarray(
-                    _adp_graph(scan, wiz).compute(scheduler="threads"), np.float32)
-            except Exception as e:
-                log.debug("ADP map failed: %s", e)
-
-        if stopped[0]:
-            return None
-        om = _orientation_map(euler, score, wiz, root)
-        # A neighbour comparison over the FULL map, so it runs once at the end
-        # — on the accumulated indices, which are small.
-        osm = orientation_similarity_map(indices, (ny, nx)) if keep > 1 else None
+        fill = _index_blocks(source, blocks, wiz, keep=keep, refine=refine,
+                             steps=steps, stopped=stopped,
+                             on_block=lambda sl, eul: painter.paint(eul, sl),
+                             on_progress=_progress)
     finally:
         for t in trees.values():
             if t is not None and hasattr(t, "unregister_cancel"):
@@ -780,12 +1035,50 @@ def _run_indexing(session, tree, wiz, *, keep, refine, steps):
         from spyde.actions.lifecycle import unlock_tree
         unlock_tree(ipf_tree)
 
+    if not fill.complete:
+        _keep_partial(session, ipf_tree, wiz, root, fill)
+        return None
+
+    om = _orientation_map(fill.euler, fill.score, wiz, root)
+    # A neighbour comparison over the FULL map, so it runs once at the end —
+    # on the accumulated indices, which are small.
+    indices = fill.indices.reshape(ny * nx, -1)
+    osm = orientation_similarity_map(indices, (ny, nx)) if keep > 1 else None
     tree.orientation_map = om
 
-    _finalize_ipf_window(session, ipf_tree, om, score=score, osm=osm, adp=adp)
+    _finalize_ipf_window(session, ipf_tree, om, score=fill.score, osm=osm,
+                         adp=fill.adp)
     emit_status(f"EBSD orientation map complete (mean NCC "
-                f"{float(np.nanmean(score)):.3f})")
+                f"{float(np.nanmean(fill.score)):.3f})")
     return om
+
+
+def _keep_partial(session, ipf_tree, wiz, root, fill) -> None:
+    """A stopped run keeps what it finished, in the result window if that is
+    still open: the IPF map of the finished positions (the rest grey, the
+    colour of "nothing matched"), its NCC view, and the partial orientation
+    map on the window. It is NOT published as the scan's orientation map —
+    downstream steps read that as a whole field."""
+    from spyde.signals.orientation_map import UNFIT_RGB
+
+    n_done, total = int(fill.done.sum()), int(fill.done.size)
+    if getattr(ipf_tree, "_spyde_closed", False) or n_done == 0:
+        emit_status("EBSD indexing stopped")
+        return
+    om = _orientation_map(fill.euler, np.where(fill.done, fill.score, 0.0), wiz, root)
+    om.params["complete"] = False
+    ipf_tree.orientation_map = om
+    rgb = om.ipf_color_map(direction="z")
+    rgb[~fill.done] = UNFIT_RGB
+    for sp in list(getattr(ipf_tree, "signal_plots", [])):
+        try:
+            sp.needs_auto_level = True
+            sp.set_data(rgb)
+        except Exception as e:
+            log.debug("painting the partial EBSD map failed: %s", e)
+    _attach_quality_views(session, ipf_tree,
+                          score=np.where(fill.done, fill.score, np.nan))
+    emit_status(f"EBSD indexing stopped — kept {n_done:,} of {total:,} positions")
 
 
 class _ProgressivePainter:

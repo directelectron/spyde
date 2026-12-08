@@ -11,6 +11,7 @@ paths have to agree or the button renders and then dispatches into nothing.
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 import numpy as np
@@ -440,53 +441,47 @@ class TestNeverMaterialisesTheScan:
                               np.float32).mean(axis=(0, 1))
         assert np.allclose(wiz.static_ref, expected, atol=1e-3)
 
-    def test_the_adp_map_is_seamless_across_chunks(self):
-        """Everything else in the run is per-pattern, so chunking cannot change
-        it. The ADP map is the exception — it compares each position with its
-        four NEIGHBOURS, so the rows either side of every chunk boundary would
-        be computed against nothing above/below them without the halo that
-        ``map_overlap`` adds. That shows up as faint lines at the seams, which
-        is easy to mistake for real structure.
-        """
-        import dask.array as da
-        from spyde.actions.ebsd_action import _adp_graph
-        from de_ebsd.pipeline.ebsd import average_dot_product_map
+    def test_never_computes_more_than_a_block(self, lazy_session,
+                                              no_full_compute, monkeypatch):
+        """The same contract as orientation mapping's
+        ``test_never_computes_full_dataset``, and tighter: every read is one
+        block, and a block never spans two stored chunks."""
+        import spyde.actions.ebsd_action as ebsd_mod
 
-        s = ebsd_patterns(nav=(8, 8), detector=self.DET)
-        raw = np.asarray(s.data, np.float32)
+        # Three patterns a block, so the 2x4 stored chunks are SPLIT too.
+        monkeypatch.setattr(ebsd_mod, "BLOCK_BYTES", 3 * int(np.prod(self.DET)) * 4)
+        session, plot = lazy_session["session"], _signal_plot(lazy_session["session"])
+        tree = plot.signal_tree
+        ebsd_build_dictionary(session, plot, {"step_deg": 12.0,
+                                              "background": "dynamic"})
+        assert _wait(lambda: getattr(tree, "_ebsd_wizard", None) is not None)
+        no_full_compute.clear()
 
-        class _Passthrough:            # the halo, not the correction, is the test
-            background = "none"
+        ebsd_run(session, plot, {"keep": 4, "refine": False})
+        assert _wait(lambda: getattr(tree, "orientation_map", None) is not None,
+                     timeout=180), "indexing never finished"
+        reads = [shape for shape in no_full_compute if shape[2:] == self.DET]
+        assert reads, "the scan was never read through dask"
+        assert all(shape[0] * shape[1] <= 3 for shape in reads), reads
+        read = sum(shape[0] * shape[1] for shape in reads)
+        assert read == int(np.prod(self.NAV)), "a position was read twice, or not at all"
 
-            def correct(self, patterns):
-                return np.asarray(patterns, float)
+    def test_the_source_keeps_the_stored_chunking(self):
+        """_scan_source must hand back the signal's own nav chunking (the
+        stored layout) and never mutate the live signal."""
+        from spyde.actions.ebsd_action import _scan_source
 
-        whole = average_dot_product_map(raw)
-        for chunk in (8, 4, 3, 1):     # 1 chunk, exact split, ragged, per-row
-            scan = da.from_array(raw, chunks=(chunk, chunk, -1, -1))
-            got = _adp_graph(scan, _Passthrough()).compute(scheduler="threads")
-            assert got.shape == whole.shape
-            assert np.allclose(got, whole, atol=1e-5), \
-                f"the ADP map has seams at {chunk}-row chunk boundaries"
+        s = ebsd_patterns(nav=(8, 8), detector=(40, 40)).as_lazy()
+        s.rechunk(nav_chunks=(4, 4), sig_chunks=(20, 20), inplace=True)
+        before = s.data.chunks
+        source = _scan_source(s)
+        assert s.data.chunks == before, "the live signal's chunking was mutated"
+        assert source.chunks[:2] == before[:2], "the nav chunking was reshuffled"
+        assert (len(source.chunks[2]), len(source.chunks[3])) == (1, 1), \
+            "a block must hold whole patterns"
 
-    def test_indexing_is_one_lazy_graph_over_the_chunks(self):
-        """The index is a dask graph, so nothing is read by BUILDING it — the
-        patterns only exist inside a worker, a chunk at a time."""
-        import dask.array as da
-        from spyde.actions.ebsd_action import _lazy_scan, _packed_index_graph
-
-        s = ebsd_patterns(nav=(8, 8), detector=self.DET).as_lazy()
-        scan = _lazy_scan(s)
-        assert isinstance(scan, da.Array)
-
-        class _Wiz:
-            euler = np.zeros((2, 3))
-
-        graph = _packed_index_graph(scan, _Wiz(), keep=3, refine=False, steps=1)
-        assert isinstance(graph, da.Array)
-        assert graph.shape == (8, 8, 4 + 3)
-        # Nav chunking is carried through, so the result assembles per chunk.
-        assert graph.chunks[:2] == scan.chunks[:2]
+        eager = ebsd_patterns(nav=(4, 4), detector=(40, 40))
+        assert isinstance(_scan_source(eager), np.ndarray)
 
     def test_eager_data_still_gets_a_bounded_chunking(self):
         """An eager scan has no chunks of its own; it must still be given a
@@ -539,6 +534,219 @@ class TestNeverMaterialisesTheScan:
         scan = _lazy_scan(s)
         assert s.data.chunks == before, "the live signal's chunking was mutated"
         assert scan.chunks[:2] == before[:2], "the nav chunking was reshuffled"
+
+
+class TestBlockwiseIndexing:
+    """The run indexes the scan block by block (``_index_blocks``): the map
+    fills in as blocks finish, a stop keeps what is done, and the answer is
+    the one a single whole-scan pass gives."""
+
+    PATTERN = 40 * 40
+
+    @staticmethod
+    def _whole_scan(wiz, data, *, keep, refine, steps):
+        """The reference: the whole scan through de_ebsd in ONE call per
+        stage — what indexing a scan that fits in one block always did."""
+        from de_ebsd.pipeline.ebsd import average_dot_product_map
+        from de_ebsd.pipeline.ebsd.indexing import dictionary_index
+        from de_ebsd.pipeline.ebsd.refine import refine_orientations
+
+        ny, nx = data.shape[:2]
+        corrected = wiz.correct(np.asarray(data, np.float32))
+        found = dictionary_index(corrected, wiz.indexer, keep=keep)
+        euler = wiz.euler[found.best].reshape(ny, nx, 3)
+        score = found.best_score.reshape(ny, nx)
+        if refine:
+            refined = refine_orientations(
+                corrected, euler, detector=wiz.detector, pc=wiz.pc,
+                reflectors=wiz.reflectors, background_sigma=wiz.sim_sigma,
+                steps=steps, **wiz.geometry)
+            euler = refined.euler_map((ny, nx))
+            score = refined.score.reshape(ny, nx)
+        return {"euler": euler, "score": score,
+                "indices": found.indices.reshape(ny, nx, keep),
+                "adp": average_dot_product_map(corrected)}
+
+    def _blockwise(self, wiz, source, chunks, patterns_per_block, **kw):
+        from spyde.actions.ebsd_action import _block_plan, _index_blocks
+        blocks = _block_plan(chunks, self.PATTERN,
+                             patterns_per_block * self.PATTERN * 4)
+        return blocks, _index_blocks(source, blocks, wiz, stopped=[False], **kw)
+
+    def test_the_plan_tiles_the_scan_inside_the_stored_chunks(self):
+        from spyde.actions.ebsd_action import _block_plan
+
+        chunks = ((5, 3), (4, 4, 1))
+        for most in (1, 3, 4, 7, 100):
+            blocks = _block_plan(chunks, 10, most * 40)
+            cover = np.zeros((8, 9), int)
+            for ys, xs in blocks:
+                cover[ys, xs] += 1
+                assert (ys.stop - ys.start) * (xs.stop - xs.start) <= most
+                # inside ONE stored chunk: never across a stored boundary
+                assert not (ys.start < 5 < ys.stop)
+                assert not any(xs.start < edge < xs.stop for edge in (4, 8))
+            assert (cover == 1).all(), f"budget {most}: not an exact tiling"
+        # An eager scan (one stored chunk) goes in full-width bands.
+        assert {xs for _ys, xs in _block_plan(((8,), (9,)), 10, 20 * 40)} == \
+            {slice(0, 9)}
+
+    @pytest.mark.parametrize("refine", [False, True])
+    def test_blockwise_equals_the_whole_scan(self, ebsd_session, refine):
+        """Every stage is per pattern but the ADP map, which the edge stitching
+        has to get right across every kind of block boundary."""
+        import dask.array as da
+
+        _s, _p, _t, wiz = _build(ebsd_session)
+        data = np.asarray(ebsd_session["signal"].data)
+        keep, steps = 3, 8
+        want = self._whole_scan(wiz, data, keep=keep, refine=refine, steps=steps)
+        layouts = [
+            (data, ((8,), (8,)), 64),                       # one block
+            (data, ((8,), (8,)), 10),                       # one-row bands
+            (da.from_array(data, chunks=(3, 5, -1, -1)),    # ragged stored
+             ((3, 3, 2), (5, 3)), 4),                       # chunks, split
+        ]
+        for source, chunks, per_block in layouts:
+            blocks, got = self._blockwise(wiz, source, chunks, per_block,
+                                          keep=keep, refine=refine, steps=steps)
+            where = f"{len(blocks)} blocks of <= {per_block}"
+            assert got.complete, where
+            np.testing.assert_array_equal(got.indices, want["indices"], err_msg=where)
+            np.testing.assert_allclose(got.euler, want["euler"], atol=1e-5,
+                                       err_msg=where)
+            np.testing.assert_allclose(got.score, want["score"], atol=1e-5,
+                                       err_msg=where)
+            np.testing.assert_allclose(got.adp, want["adp"], atol=1e-5,
+                                       err_msg=f"ADP seams, {where}")
+
+    def test_the_map_fills_in_block_by_block(self, ebsd_session, monkeypatch):
+        import spyde.actions.ebsd_action as ebsd_mod
+
+        monkeypatch.setattr(ebsd_mod, "BLOCK_BYTES", 16 * self.PATTERN * 4)
+        painted = []
+        paint = ebsd_mod._ProgressivePainter.paint
+
+        def _paint(self, euler, nav_slice):
+            painted.append(nav_slice)
+            return paint(self, euler, nav_slice)
+
+        monkeypatch.setattr(ebsd_mod._ProgressivePainter, "paint", _paint)
+        session, plot, tree, _wiz = _build(ebsd_session)
+        ebsd_run(session, plot, {"keep": 2, "refine": False})
+        assert _wait(lambda: getattr(tree, "orientation_map", None) is not None,
+                     timeout=180)
+        assert len(painted) == 4, painted               # 64 positions, 16 a block
+        progress = [m for m in ebsd_session["messages"]
+                    if m.get("type") == "progress"
+                    and m.get("label") == "EBSD indexing"]
+        assert [m["done"] for m in progress] == [16, 32, 48, 64]
+        assert all(m["total"] == 64 for m in progress)
+
+    def test_a_refined_block_is_shown_indexed_then_batch_by_batch(
+            self, ebsd_session, monkeypatch):
+        """Refinement is the slow stage, so a block's dictionary answer is
+        painted the moment it exists and repainted as each refinement batch
+        lands."""
+        import spyde.actions.ebsd_action as ebsd_mod
+
+        _s, _p, _t, wiz = _build(ebsd_session)
+        bands = len(wiz.reflectors.normals)
+        monkeypatch.setattr(ebsd_mod, "_REFINE_ELEMENTS", 16 * self.PATTERN * bands)
+        data = np.asarray(ebsd_session["signal"].data)
+        blocks = ebsd_mod._block_plan(((8,), (8,)), self.PATTERN,
+                                      32 * self.PATTERN * 4)
+        shown = []
+        ebsd_mod._index_blocks(data, blocks, wiz, keep=1, refine=True, steps=4,
+                               stopped=[False],
+                               on_block=lambda sl, eul: shown.append(sl))
+        # Two blocks of 32, refined 16 at a time: indexed, batch, batch.
+        assert shown == [blocks[0]] * 3 + [blocks[1]] * 3
+
+    def test_a_stop_keeps_the_finished_blocks(self, ebsd_session, monkeypatch):
+        from de_ebsd.pipeline.ebsd import indexing
+        from spyde.actions.ebsd_action import _block_plan, _index_blocks
+
+        _s, _p, _t, wiz = _build(ebsd_session)
+        data = np.asarray(ebsd_session["signal"].data)
+        want = self._whole_scan(wiz, data, keep=1, refine=False, steps=0)
+        calls = []
+        real = indexing.dictionary_index
+
+        def _counting(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+
+        monkeypatch.setattr(indexing, "dictionary_index", _counting)
+        blocks = _block_plan(((8,), (8,)), self.PATTERN, 16 * self.PATTERN * 4)
+        stopped = [False]
+
+        def _stop_after_two(nav_slice, euler):
+            if nav_slice == blocks[1]:
+                stopped[0] = True
+
+        fill = _index_blocks(data, blocks, wiz, keep=1, refine=False, steps=0,
+                             stopped=stopped, on_block=_stop_after_two)
+        assert len(calls) == 2, "indexing went on after the stop"
+        assert not fill.complete and fill.adp is None
+        assert fill.done[:4].all() and not fill.done[4:].any()
+        np.testing.assert_allclose(fill.euler[:4], want["euler"][:4], atol=1e-6)
+
+    def test_a_stop_during_refinement_drops_only_the_block_in_hand(
+            self, ebsd_session, monkeypatch):
+        """The stop lands INSIDE a refinement (through its yield hook), not
+        only between blocks: a refinement is the one stage long enough for a
+        between-blocks check to read as ignoring the stop."""
+        from de_ebsd.pipeline.ebsd import refine as refine_mod
+        from spyde.actions.ebsd_action import _block_plan, _index_blocks
+
+        _s, _p, _t, wiz = _build(ebsd_session)
+        data = np.asarray(ebsd_session["signal"].data)
+        blocks = _block_plan(((8,), (8,)), self.PATTERN, 32 * self.PATTERN * 4)
+        stopped, shown = [False], []
+        real = refine_mod.refine_orientations
+
+        def _endless_for_the_second_block(*a, **k):
+            if len(shown) >= 3:
+                k["steps"] = 1_000_000     # only the yield hook can end it
+                threading.Timer(0.5, stopped.__setitem__, (0, True)).start()
+            return real(*a, **k)
+
+        monkeypatch.setattr(refine_mod, "refine_orientations",
+                            _endless_for_the_second_block)
+        start = time.time()
+        fill = _index_blocks(data, blocks, wiz, keep=1, refine=True, steps=4,
+                             stopped=stopped,
+                             on_block=lambda sl, eul: shown.append(sl))
+        elapsed = time.time() - start
+        assert fill.done[:4].all() and not fill.done[4:].any()
+        assert len(shown) == 3, "the block in hand was reported as done"
+        assert elapsed < 60, f"the stop took {elapsed:.0f} s to land"
+
+    def test_closing_the_source_keeps_the_partial_map(self, ebsd_session,
+                                                      monkeypatch):
+        """A stop from the source window leaves the result window holding the
+        finished positions; the scan does not get a half orientation map."""
+        import spyde.actions.ebsd_action as ebsd_mod
+
+        monkeypatch.setattr(ebsd_mod, "BLOCK_BYTES", 16 * self.PATTERN * 4)
+        session, plot, tree, wiz = _build(ebsd_session)
+        paint = ebsd_mod._ProgressivePainter.paint
+
+        def _paint_then_stop(self, euler, nav_slice):
+            paint(self, euler, nav_slice)
+            for flag in list(tree._cancel_flags):
+                flag[0] = True
+
+        monkeypatch.setattr(ebsd_mod._ProgressivePainter, "paint", _paint_then_stop)
+        before = list(session.signal_trees)
+        ebsd_run(session, plot, {"keep": 1, "refine": False})
+        assert _wait(lambda: any("kept 16 of 64" in str(m.get("text", ""))
+                                 for m in ebsd_session["messages"]), timeout=120)
+        result = [t for t in session.signal_trees if t not in before][-1]
+        om = result.orientation_map
+        assert om.params["complete"] is False and om.nav_shape == (8, 8)
+        assert getattr(tree, "orientation_map", None) is None
 
 
 class TestWiring:
