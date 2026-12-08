@@ -1,0 +1,1 @@
+EDAX EBSD pattern files (``.up1``, ``.up2``) opened as EBSD scans, on the grid in their header or in the ``.ang`` beside them, and orientation files (``.ang``, ``.ctf``) opened as orientation maps with their IPF, phase and quality views; a hexagonal-grid scan was resampled onto a square grid.

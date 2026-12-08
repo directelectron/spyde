@@ -84,6 +84,8 @@ mac:
     - { ext: mib, name: Quantum Detectors Merlin Data, role: Viewer, rank: Alternate }
     - { ext: blo, name: Blockfile 4D-STEM Data, role: Viewer, rank: Alternate }
     - { ext: rpl, name: Ripple Header, role: Viewer, rank: Alternate }
+    - { ext: [up1, up2], name: EDAX EBSD Patterns, role: Viewer, rank: Alternate }
+    - { ext: [ang, ctf], name: EBSD Orientation Map, role: Viewer, rank: Alternate }
 
 win:
   target: [nsis]

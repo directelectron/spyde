@@ -161,6 +161,10 @@ Var spydeSetupPid
   !insertmacro spydeOpenWith "mib" "Quantum Detectors Merlin data"
   !insertmacro spydeOpenWith "blo" "Blockfile 4D-STEM data"
   !insertmacro spydeOpenWith "rpl" "Ripple header"
+  !insertmacro spydeOpenWith "up1" "EDAX EBSD patterns"
+  !insertmacro spydeOpenWith "up2" "EDAX EBSD patterns"
+  !insertmacro spydeOpenWith "ang" "EBSD orientation map"
+  !insertmacro spydeOpenWith "ctf" "EBSD orientation map"
   ; SHCNE_ASSOCCHANGED, so Explorer offers SpyDE without a sign-out.
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0x1000, 0, 0)'
 !macroend
@@ -175,6 +179,10 @@ Var spydeSetupPid
   !insertmacro spydeForgetOpenWith "mib"
   !insertmacro spydeForgetOpenWith "blo"
   !insertmacro spydeForgetOpenWith "rpl"
+  !insertmacro spydeForgetOpenWith "up1"
+  !insertmacro spydeForgetOpenWith "up2"
+  !insertmacro spydeForgetOpenWith "ang"
+  !insertmacro spydeForgetOpenWith "ctf"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}"
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0x1000, 0, 0)'
 !macroend

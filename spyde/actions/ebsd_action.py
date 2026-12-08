@@ -917,40 +917,19 @@ def _attach_quality_views(session, tree, *, score=None, osm=None,
 
     Same shape as ``commit.commit_result_tree``'s views, but that door needs
     the data up front and this window was opened blank to fill progressively —
-    so the views are added here, once the run is done.
+    so the views are added here, once the run is done, after the IPF-X/Y/Z
+    projection chips ``attach_ipf_3d`` already put on the window.
     """
-    import hyperspy.api as hs
-    from spyde.actions.views import emit_view_figure, register_views
+    from spyde.actions.commit import add_map_views
 
-    views = [(lbl, np.nan_to_num(np.asarray(m, np.float32)))
-             for lbl, m in (("NCC", score), ("Similarity", osm), ("ADP", adp))
+    views = [(lbl, m) for lbl, m in (("NCC", score), ("Similarity", osm), ("ADP", adp))
              if m is not None]
     if not views:
         return
-    title = tree.root.metadata.get_item("General.title", "Orientation")
-    for lbl, m in views:
-        try:
-            child = hs.signals.Signal2D(m.copy())
-            child.metadata.General.title = f"{title} {lbl}"
-            tree.add_node(tree.root, child, lbl)
-            tree.update_plot_states(child)
-        except Exception as e:
-            log.debug("adding EBSD %r view node failed: %s", lbl, e)
-    try:
-        session._reemit_signal_tree(tree)
-    except Exception as e:
-        log.debug("re-emitting the EBSD result tree failed: %s", e)
-
     sp = next(iter(getattr(tree, "signal_plots", []) or []), None)
-    wid = getattr(sp, "window_id", None) if sp is not None else None
-    if wid is None:
-        return
-    try:
-        sp.set_view_tag("IPF-Z", "2d")
-    except Exception as e:
-        log.debug("tagging the EBSD IPF view failed: %s", e)
-    # append: attach_ipf_3d already registered the IPF-X/Y/Z projection chips
-    # on this window — a plain register_views would wipe them.
-    register_views(wid, views, append=True)
-    for lbl, m in views:
-        emit_view_figure(wid, m, lbl, kind="2d")
+    if sp is not None:
+        try:
+            sp.set_view_tag("IPF-Z", "2d")
+        except Exception as e:
+            log.debug("tagging the EBSD IPF view failed: %s", e)
+    add_map_views(session, tree, views)

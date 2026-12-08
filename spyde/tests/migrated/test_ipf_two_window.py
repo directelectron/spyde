@@ -324,6 +324,7 @@ class TestSharedPlumbing:
         "spyde.actions.orientation_action",       # raw OM (4D-STEM)
         "spyde.actions.vector_orientation_om",    # vector OM (4D-STEM)
         "spyde.actions.ebsd_action",              # EBSD
+        "spyde.actions.orientation_file",         # an opened .ang or .ctf
     ])
     def test_every_producer_passes_the_session(self, caller):
         # One plumbing point for all four combinations — if a producer forgets

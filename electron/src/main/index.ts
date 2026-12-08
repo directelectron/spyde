@@ -748,7 +748,7 @@ function buildMenu(): void {
             const result = await dialog.showOpenDialog(win!, {
               properties: ['openFile', 'multiSelections'],
               filters: [
-                { name: 'EM Data', extensions: ['hspy', 'zspy', 'mrc', 'tif', 'tiff', 'de5', 'csb', 'dm3', 'dm4', 'emd', 'mib', 'blo', 'rpl'] },
+                { name: 'EM Data', extensions: ['hspy', 'zspy', 'mrc', 'tif', 'tiff', 'de5', 'csb', 'dm3', 'dm4', 'emd', 'mib', 'blo', 'rpl', 'up1', 'up2', 'ang', 'ctf'] },
                 { name: 'HyperSpy', extensions: ['hspy', 'zspy'] },
                 { name: 'MRC', extensions: ['mrc'] },
                 { name: 'TIFF', extensions: ['tif', 'tiff'] },
@@ -758,6 +758,8 @@ function buildMenu(): void {
                 { name: 'Quantum Detectors Merlin (.mib)', extensions: ['mib'] },
                 { name: 'Blockfile (.blo)', extensions: ['blo'] },
                 { name: 'Ripple (.rpl)', extensions: ['rpl'] },
+                { name: 'EDAX EBSD patterns (.up1, .up2)', extensions: ['up1', 'up2'] },
+                { name: 'Orientation maps (.ang, .ctf)', extensions: ['ang', 'ctf'] },
               ],
             })
             if (!result.canceled) {
@@ -897,7 +899,7 @@ ipcMain.handle('spyde:open-file', async () => {
   const result = await dialog.showOpenDialog(win!, {
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: 'EM Data', extensions: ['hspy', 'zspy', 'mrc', 'tif', 'tiff', 'de5', 'csb', 'dm3', 'dm4', 'emd', 'mib', 'blo', 'rpl'] },
+      { name: 'EM Data', extensions: ['hspy', 'zspy', 'mrc', 'tif', 'tiff', 'de5', 'csb', 'dm3', 'dm4', 'emd', 'mib', 'blo', 'rpl', 'up1', 'up2', 'ang', 'ctf'] },
     ],
   })
   if (!result.canceled) {
