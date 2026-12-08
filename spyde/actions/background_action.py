@@ -54,6 +54,14 @@ class BackgroundWizard(WizardController):
         self._widget = None
         self._widget_cb = None
         self._line = None
+        # The preview fit is latest-wins with at most one fit in flight: a drag
+        # sends pointer moves far faster than a fit finishes, so a move that
+        # arrives mid-fit only marks the preview stale, and the fit that runs
+        # next reads the window as it is THEN. Intermediate positions are never
+        # fitted. Touched on the main thread only.
+        self._preview_running = False
+        self._preview_stale = False
+        self._state_after_preview = False
 
     # ── the signal ────────────────────────────────────────────────────────
     @property
@@ -110,23 +118,27 @@ class BackgroundWizard(WizardController):
         self.preview(live=live)
 
     # ── fit + preview ─────────────────────────────────────────────────────
-    def build_spec(self):
+    def build_spec(self, kind: str | None = None,
+                   window: tuple[float, float] | None = None,
+                   spectrum: np.ndarray | None = None):
         """A one-component model, restricted to the dragged window.
 
         The channel mask is what makes the fit use only the window; the same
         spec then evaluates over the FULL axis to give the curve to subtract.
+        *kind*, *window* and *spectrum* default to the caret's current ones; a
+        fit running off the main thread passes the values it was started with.
         """
         from spyde.fitting import ModelSpec
         from spyde.actions.fit_action import new_component_spec
 
+        kind = kind or self.model_kind
         # Shared with the Fit caret's picker: the spec for a kind is read off
         # one prototype per process, not rebuilt on every window drag.
-        cspec = new_component_spec(
-            self.model_kind, 2 if self.model_kind == "Polynomial" else None)
+        cspec = new_component_spec(kind, 2 if kind == "Polynomial" else None)
         spec = ModelSpec(components=[cspec])
 
         x = self.axis()
-        lo, hi = self.window or self.default_window()
+        lo, hi = window or self.window or self.default_window()
         spec.channel_mask = (x >= lo) & (x <= hi)
         if spec.channel_mask.sum() < 4:
             raise ValueError("the background window covers fewer than 4 "
@@ -136,8 +148,10 @@ class BackgroundWizard(WizardController):
         # Seed from the data INSIDE the window, not the whole spectrum: a
         # pre-edge window is far below the peak, so scaling to the global max
         # would start the background an order of magnitude too high.
-        inside = self.current_spectrum()[spec.channel_mask]
-        if self.model_kind == "PowerLaw":
+        if spectrum is None:
+            spectrum = self.current_spectrum()
+        inside = spectrum[spec.channel_mask]
+        if kind == "PowerLaw":
             # `origin` is the reference point, and 0 is HyperSpy's convention
             # and what every downstream tool assumes. But the curve is drawn —
             # and subtracted — across the WHOLE axis, not just the window, so
@@ -154,26 +168,45 @@ class BackgroundWizard(WizardController):
         return spec
 
     def current_spectrum(self) -> np.ndarray:
-        data = np.asarray(self.signal.data, float)
-        idx = getattr(self.plot, "current_indices", None)
-        try:
-            if idx is not None and data.ndim > 1:
-                return data[tuple(int(i) for i in idx)]
-        except Exception as e:
-            log.debug("reading the current spectrum failed: %s", e)
-        return data.reshape(-1, data.shape[-1]).mean(0)
+        """The spectrum on screen — the one the preview is fitted to.
 
-    def fit_background(self, whole_scan: bool):
-        """Fit the background. ``whole_scan`` fits every position (Apply);
-        otherwise just the displayed spectrum (the live preview)."""
+        Read from what the plot is displaying, never from the signal's data: on
+        a lazily loaded spectrum image that is a read of the whole scan from
+        disk, and the preview runs on every drag step. Before the first paint
+        it is the first navigation position, one real spectrum at the right
+        magnitude.
+        """
+        width = len(self.axis())
+        shown = getattr(self.plot, "current_data", None)
+        if isinstance(shown, np.ndarray):
+            row = np.asarray(shown, float).squeeze()
+            if row.ndim == 1 and row.size == width:
+                return row
+        data = self.signal.data
+        if getattr(data, "ndim", 1) > 1:
+            data = data[(0,) * (data.ndim - 1)]
+        return np.asarray(data, float).squeeze()
+
+    def fit_background(self, whole_scan: bool, *, kind: str | None = None,
+                       window: tuple[float, float] | None = None,
+                       spectrum: np.ndarray | None = None,
+                       data: np.ndarray | None = None):
+        """Fit the background. ``whole_scan`` fits every position (Apply) —
+        *data*, or the signal's own read here; otherwise just *spectrum*, the
+        displayed one by default (the preview).
+        """
         import torch
         from spyde.fitting import components as tcomp
         from spyde.fitting.engine import fit_batched
 
-        spec = self.build_spec()
+        if spectrum is None:
+            spectrum = self.current_spectrum()
+        spec = self.build_spec(kind, window, spectrum)
         x = self.axis()
-        data = (np.asarray(self.signal.data, float) if whole_scan
-                else self.current_spectrum()[None, :])
+        if not whole_scan:
+            data = spectrum[None, :]
+        elif data is None:
+            data = np.asarray(self.signal.data, float)
         result = fit_batched(spec, data, x, device="cpu" if not whole_scan else None,
                              max_iter=80)
         values = torch.as_tensor(result.values)
@@ -181,16 +214,62 @@ class BackgroundWizard(WizardController):
         return spec, result, curve
 
     def preview(self, live: bool = False) -> None:
+        """Refit the preview at the current window, latest-wins.
+
+        At most one preview fit is in flight. A request that arrives while one
+        runs only marks the preview stale; when the running fit lands, one more
+        starts from the window as it is then. A burst of drag steps therefore
+        costs two fits however long it is, and the last one drawn is always the
+        last position. *live* is a mid-drag step: its state message waits for
+        the release, which sends one after the fit that follows it lands.
+        """
+        if not live:
+            self._state_after_preview = True
+        if self._preview_running:
+            self._preview_stale = True
+            return
+        self._start_preview()
+
+    def _start_preview(self) -> None:
+        if self._closed or getattr(self.plot, "_plot1d", None) is None:
+            return
+        self._preview_running = True
+        self._preview_stale = False
+        with_state, self._state_after_preview = self._state_after_preview, False
+        kind = self.model_kind
+        window = self.window or self.default_window()
+        spectrum = self.current_spectrum()
+
+        def work():
+            try:
+                _spec, _result, curve = self.fit_background(
+                    False, kind=kind, window=window, spectrum=spectrum)
+                return curve, None
+            except Exception as e:      # a mid-drag window can be briefly invalid
+                return None, e
+
+        def done(out):
+            self._preview_running = False
+            if self._closed:
+                return
+            curve, error = out
+            if error is not None:
+                if with_state:
+                    ipc.emit_status(f"Background: {error}")
+            else:
+                self._draw(np.asarray(curve[0], np.float32))
+            if self._preview_stale:
+                self._state_after_preview |= with_state
+                self._start_preview()
+            elif with_state:
+                self.emit_state()
+
+        self.run_on_worker(work, name="bg-preview", on_done=done)
+
+    def _draw(self, y: np.ndarray) -> None:
         p1 = getattr(self.plot, "_plot1d", None)
         if p1 is None:
             return
-        try:
-            _spec, _res, curve = self.fit_background(whole_scan=False)
-        except Exception as e:
-            if not live:            # a mid-drag window can be briefly invalid
-                ipc.emit_status(f"Background: {e}")
-            return
-        y = np.asarray(curve[0], np.float32)
         try:
             if self._line is None:
                 self._line = p1.add_line(y, x_axis=self.axis(),
@@ -204,8 +283,6 @@ class BackgroundWizard(WizardController):
                 self._line.set_data(y)
         except Exception as e:
             log.debug("drawing the background preview failed: %s", e)
-        if not live:
-            self.emit_state()
 
     def emit_state(self, status: str | None = None) -> None:
         lo, hi = self.window or self.default_window()
@@ -308,11 +385,17 @@ def bg_apply(session, plot, payload=None) -> None:
     handle = supersede(getattr(wiz, "_apply_compute", None), tree)
     wiz._apply_compute = handle
 
+    # Read on the main thread, where every handler edits them.
+    kind, window = wiz.model_kind, wiz.window or wiz.default_window()
+    spectrum = wiz.current_spectrum()
+
     def _work():
         if handle.stopped:
             return None
-        _spec, result, curve = wiz.fit_background(whole_scan=True)
+        # One read of the scan: on a lazy signal each read is the whole file.
         data = np.asarray(wiz.signal.data, float)
+        _spec, result, curve = wiz.fit_background(
+            True, kind=kind, window=window, spectrum=spectrum, data=data)
         return data - curve.reshape(data.shape), result
 
     def _done(out):
@@ -321,12 +404,11 @@ def bg_apply(session, plot, payload=None) -> None:
             return
         subtracted, result = out
         try:
-            import hyperspy.api as hs
             new = wiz.signal.deepcopy()
             new.data = subtracted.astype(wiz.signal.data.dtype, copy=False)
             new.metadata.General.title = (
                 f"{getattr(wiz.signal.metadata.General, 'title', 'signal')} "
-                f"− {wiz.model_kind} background")
+                f"− {kind} background")
             tree.add_node(wiz.signal, new, "background removed")
             tree.update_plot_states(new)
             session._reemit_signal_tree(tree)

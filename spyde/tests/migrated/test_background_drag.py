@@ -8,6 +8,8 @@ moved. The same mistake the Fit handles made.
 """
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 import pytest
 
@@ -16,6 +18,7 @@ torch = pytest.importorskip("torch")
 import hyperspy.api as hs
 
 from spyde.actions.background_action import bg_close, bg_open
+from spyde.tests.migrated._async import call_on_loop, quiesce
 
 
 def _spectrum_image(ny=3, nx=4, nc=192):
@@ -36,7 +39,8 @@ def opened(window):
     session._add_signal(_spectrum_image())
     tree = window["signal_trees"][0]
     plot = next(iter(tree.signal_plots))
-    bg_open(session, plot, {})
+    call_on_loop(session, lambda: bg_open(session, plot, {}))
+    assert quiesce(session), "the first preview never landed"
     return session, plot, tree, tree._bg_wizard
 
 
@@ -51,59 +55,66 @@ class _Event:
         self.event_type = event_type
 
 
+def _drag(session, wiz, event):
+    """Deliver one drag step where the app does — on the loop — and wait for
+    the preview fit it starts to land."""
+    call_on_loop(session, lambda: wiz._on_drag(event))
+    assert quiesce(session), "the preview fit never landed"
+
+
 class TestTheDragIsHeard:
     def test_the_geometry_comes_off_event_source(self, window, opened):
-        _session, _plot, _tree, wiz = opened
-        wiz._on_drag(_Event(60.0, 90.0))
+        session, _plot, _tree, wiz = opened
+        _drag(session, wiz, _Event(60.0, 90.0))
         assert wiz.window == (60.0, 90.0)
 
     def test_an_event_without_a_source_is_ignored(self, window, opened):
         """A bare event carries no x0/x1 — that is the whole bug, so a stray
         one must not blank the window."""
-        _session, _plot, _tree, wiz = opened
+        session, _plot, _tree, wiz = opened
         before = wiz.window
 
         class _Bare:
             event_type = "pointer_move"
-        wiz._on_drag(_Bare())
+        _drag(session, wiz, _Bare())
         assert wiz.window == before
 
     def test_a_dict_event_works_too(self, window, opened):
-        _session, _plot, _tree, wiz = opened
-        wiz._on_drag({"x0": 40.0, "x1": 70.0})
+        session, _plot, _tree, wiz = opened
+        _drag(session, wiz, {"x0": 40.0, "x1": 70.0})
         assert wiz.window == (40.0, 70.0)
 
     def test_the_window_is_normalised(self, window, opened):
         """Dragging right-to-left gives x1 < x0."""
-        _session, _plot, _tree, wiz = opened
-        wiz._on_drag(_Event(90.0, 60.0))
+        session, _plot, _tree, wiz = opened
+        _drag(session, wiz, _Event(90.0, 60.0))
         assert wiz.window == (60.0, 90.0)
 
 
 class TestThePreviewFollows:
     def test_the_curve_changes_when_the_band_moves(self, window, opened):
         """The point of it: a different window fits a different background."""
-        _session, _plot, _tree, wiz = opened
-        wiz._on_drag(_Event(20.0, 60.0))
+        session, _plot, _tree, wiz = opened
+        _drag(session, wiz, _Event(20.0, 60.0))
         first = np.array(wiz._line._entry()["data"])
-        wiz._on_drag(_Event(120.0, 190.0))
+        _drag(session, wiz, _Event(120.0, 190.0))
         second = np.array(wiz._line._entry()["data"])
         assert not np.allclose(first, second), "the preview did not move"
 
     def test_the_line_is_updated_in_place_not_rebuilt(self, window, opened):
         """Removing and re-adding a line every drag frame is heavy AND does
         not repaint during the drag — the curve simply does not follow."""
-        _session, _plot, _tree, wiz = opened
-        wiz._on_drag(_Event(20.0, 60.0))
+        session, _plot, _tree, wiz = opened
+        _drag(session, wiz, _Event(20.0, 60.0))
         line = wiz._line
         for x0 in (30.0, 40.0, 50.0):
-            wiz._on_drag(_Event(x0, x0 + 40.0))
+            _drag(session, wiz, _Event(x0, x0 + 40.0))
         assert wiz._line is line, "the preview line was rebuilt mid-drag"
 
     def test_only_one_background_line_exists(self, window, opened):
-        _session, plot, _tree, wiz = opened
+        session, plot, _tree, wiz = opened
         for x0 in (20.0, 30.0, 40.0):
-            wiz._on_drag(_Event(x0, x0 + 40.0))
+            _drag(session, wiz, _Event(x0, x0 + 40.0))
         p1 = plot._plot1d
         labels = [e.get("label") for e in p1._state["extra_lines"]]
         assert labels.count("background") == 1
@@ -130,14 +141,15 @@ class TestTheCurveStaysOnScale:
         self._axis_from_zero(session)
         tree = window["signal_trees"][-1]
         plot = next(iter(tree.signal_plots))
-        bg_open(session, plot, {})
+        call_on_loop(session, lambda: bg_open(session, plot, {}))
+        assert quiesce(session)
         wiz = tree._bg_wizard
         wiz.model_kind = "PowerLaw"
 
         data = np.asarray(wiz.signal.data, float)
         peak = float(np.nanmax(data))
         x = wiz.axis()
-        wiz._on_drag(_Event(float(x[len(x) * 3 // 4]), float(x[-1])))
+        _drag(session, wiz, _Event(float(x[len(x) * 3 // 4]), float(x[-1])))
 
         curve = np.array(wiz._line._entry()["data"])
         assert np.isfinite(curve).all()
@@ -150,7 +162,8 @@ class TestTheCurveStaysOnScale:
         self._axis_from_zero(session)
         tree = window["signal_trees"][-1]
         plot = next(iter(tree.signal_plots))
-        bg_open(session, plot, {})
+        call_on_loop(session, lambda: bg_open(session, plot, {}))
+        assert quiesce(session)
         wiz = tree._bg_wizard
         wiz.model_kind = "PowerLaw"
         spec = wiz.build_spec()
@@ -160,7 +173,7 @@ class TestTheCurveStaysOnScale:
                                                                 opened):
         """HyperSpy's convention, kept wherever it is safe — the fixture's
         axis starts at 10."""
-        _session, _plot, _tree, wiz = opened
+        session, _plot, _tree, wiz = opened
         wiz.model_kind = "PowerLaw"
         assert wiz.build_spec().components[0]["origin"].value == 0.0
 
@@ -173,15 +186,15 @@ class TestDragCost:
         return [m for m in window["messages"] if m.get("type") == "bg_state"]
 
     def test_a_live_move_does_not_emit_state(self, window, opened):
-        _session, _plot, _tree, wiz = opened
+        session, _plot, _tree, wiz = opened
         before = len(self._states(window))
-        wiz._on_drag(_Event(20.0, 60.0, "pointer_move"))
+        _drag(session, wiz, _Event(20.0, 60.0, "pointer_move"))
         assert len(self._states(window)) == before
 
     def test_the_release_emits_state(self, window, opened):
-        _session, _plot, _tree, wiz = opened
+        session, _plot, _tree, wiz = opened
         before = len(self._states(window))
-        wiz._on_drag(_Event(20.0, 60.0, "pointer_up"))
+        _drag(session, wiz, _Event(20.0, 60.0, "pointer_up"))
         assert len(self._states(window)) > before
 
 
@@ -189,7 +202,7 @@ class TestScoping:
     def test_closing_removes_the_band_and_the_curve(self, window, opened):
         session, plot, tree, wiz = opened
         p1 = plot._plot1d
-        wiz._on_drag(_Event(20.0, 60.0))
+        _drag(session, wiz, _Event(20.0, 60.0))
         assert any(e.get("label") == "background"
                    for e in p1._state["extra_lines"])
         assert p1._widgets
@@ -199,3 +212,116 @@ class TestScoping:
                        for e in p1._state["extra_lines"])
         assert not p1._widgets, "the span outlived the caret"
         assert getattr(tree, "_bg_wizard", None) is None
+
+
+class TestADragIsCoalesced:
+    """Pointer moves arrive far faster than a preview fit finishes. Fitting
+    each one on the loop queued every step behind the last — a third of a
+    second each on a real spectrum image — so the curve trailed the band by
+    tens of seconds. At most one fit is in flight, and the one after it reads
+    the window as it is then: the latest position wins."""
+
+    def test_a_burst_costs_two_fits_and_the_last_is_the_final_window(
+            self, window, opened):
+        session, _plot, _tree, wiz = opened
+        fitted, gate = [], threading.Event()
+        fit = wiz.fit_background
+
+        def held_fit(*args, **kwargs):
+            fitted.append(kwargs["window"])
+            if len(fitted) == 1:
+                gate.wait(10.0)         # the first fit is slow; the burst lands
+            return fit(*args, **kwargs)
+        wiz.fit_background = held_fit
+
+        def burst():
+            for step in range(20):
+                wiz._on_drag(_Event(20.0 + step, 60.0 + step))
+            wiz._on_drag(_Event(45.0, 85.0, "pointer_up"))
+        call_on_loop(session, burst)
+        gate.set()
+        assert quiesce(session)
+
+        assert len(fitted) == 2, f"{len(fitted)} fits for one burst"
+        assert fitted[-1] == (45.0, 85.0)
+
+    def test_the_curve_on_release_is_the_fit_at_the_final_window(
+            self, window, opened):
+        session, _plot, _tree, wiz = opened
+
+        def burst():
+            for step in range(10):
+                wiz._on_drag(_Event(20.0 + 3 * step, 60.0 + 3 * step))
+            wiz._on_drag(_Event(50.0, 95.0, "pointer_up"))
+        call_on_loop(session, burst)
+        assert quiesce(session)
+
+        _spec, _result, expected = wiz.fit_background(False, window=(50.0, 95.0))
+        drawn = np.array(wiz._line._entry()["data"])
+        np.testing.assert_allclose(drawn, expected[0].astype(np.float32))
+
+    def test_the_release_sends_one_state_at_the_final_window(self, window,
+                                                             opened):
+        session, _plot, _tree, wiz = opened
+        before = len(TestDragCost._states(window))
+
+        def burst():
+            for step in range(10):
+                wiz._on_drag(_Event(20.0 + step, 60.0 + step))
+            wiz._on_drag(_Event(30.0, 70.0, "pointer_up"))
+        call_on_loop(session, burst)
+        assert quiesce(session)
+
+        states = TestDragCost._states(window)[before:]
+        assert len(states) == 1
+        assert (states[0]["x0"], states[0]["x1"]) == (30.0, 70.0)
+
+
+class TestThePreviewFitsTheDisplayedSpectrum:
+    """The preview is the spectrum on screen, read from the plot. Reading it
+    from the signal is a read of the whole scan on a lazy spectrum image, per
+    drag step — and it fitted the scan's mean, not what the user is looking at.
+    """
+
+    @staticmethod
+    def _open_lazy(window):
+        import dask.array as da
+
+        session = window["window"]
+        s = _spectrum_image()
+        s.data = s.data * np.arange(1, 13, dtype=float).reshape(3, 4, 1)
+        reads = []
+
+        def counted(block):
+            reads.append(block.shape)
+            return block
+        lazy = s.as_lazy()
+        lazy.data = da.from_array(s.data, chunks=(1, 4, -1)).map_blocks(
+            counted, dtype=s.data.dtype)
+        # A navigator of its own, so building one does not read the scan
+        # while the test is counting reads.
+        session._add_signal(lazy, navigator_override=hs.signals.Signal2D(
+            np.ones((3, 4))))
+        tree = window["signal_trees"][-1]
+        plot = next(iter(tree.signal_plots))
+        call_on_loop(session, lambda: bg_open(session, plot, {}))
+        assert quiesce(session)
+        return session, plot, tree._bg_wizard, reads
+
+    def test_a_drag_does_not_read_the_scan(self, window):
+        session, _plot, wiz, reads = self._open_lazy(window)
+        reads.clear()
+        for x0 in (20.0, 30.0, 40.0):
+            _drag(session, wiz, _Event(x0, x0 + 40.0))
+        _drag(session, wiz, _Event(50.0, 90.0, "pointer_up"))
+        assert reads == [], f"the drag read {len(reads)} blocks of the scan"
+
+    def test_the_curve_is_fitted_to_the_displayed_spectrum(self, window):
+        session, plot, wiz, _reads = self._open_lazy(window)
+        _drag(session, wiz, _Event(20.0, 60.0, "pointer_up"))
+        shown = np.asarray(plot.current_data, float).squeeze()
+        _spec, _result, expected = wiz.fit_background(
+            False, window=(20.0, 60.0), spectrum=shown)
+        drawn = np.array(wiz._line._entry()["data"])
+        np.testing.assert_allclose(drawn, expected[0].astype(np.float32))
+
