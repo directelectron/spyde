@@ -137,9 +137,6 @@ class VomWizard(WizardController):
         # re-opening a closed window must not mean rebuilding the library.
         self.fitter = fitter
         self.phases = list(phases)
-        #: Å⁻¹ per detector axis unit, the join between stored vectors and
-        #: the matcher, which works entirely in Å⁻¹.
-        self.inverse_angstrom_factor = 1.0
         self.overlay = overlay
         self.voltage = voltage
         self.recip_r = recip_r
@@ -246,7 +243,6 @@ def vom_generate_library(session, plot, payload) -> None:
     def _work():
         try:
             from spyde.crystal_phase import phase_from_cif
-            from spyde.reciprocal_units import axis_unit_factor
             root = tree.root
             vecs = tree.diffraction_vectors
             phases = [phase_from_cif(p) for p in cif_paths]
@@ -255,7 +251,7 @@ def vom_generate_library(session, plot, payload) -> None:
             # crystal itself and leaves the in-plane angle to an FFT, so a
             # library of per-orientation template spots is not something it
             # reads. Building one anyway cost about 17 s of every Generate.
-            factor = float(axis_unit_factor(root) or 1.0)
+            factor = vector_unit_factor(vecs, root)
 
             # Activate the LIVE refine overlay: the fitted template (green) over
             # the measured vectors (red) under the crosshair (Qt parity). The
@@ -350,6 +346,32 @@ def vom_generate_library(session, plot, payload) -> None:
 
     from spyde.actions.lifecycle import run_on_worker
     run_on_worker(session, _work, name="vom-generate-library")
+
+
+def vector_unit_factor(vectors, signal) -> float:
+    """Å⁻¹ per unit of the stored *vectors*: the join between them and the
+    matcher, which works entirely in Å⁻¹.
+
+    Read off the vectors' own axes, not the window's. Vectors keep the units
+    the detector was shown in when they were found, so after the units toggle
+    has put a detector in nm⁻¹ they are stored in nm⁻¹ while the window they
+    open in is put back in Å⁻¹; the window's factor then read every vector ten
+    times too long. *signal* supplies the beam energy an axis in mrad needs,
+    and the answer when the vectors carry no reciprocal unit of their own.
+    """
+    from spyde.reciprocal_units import (
+        axis_unit_factor,
+        inverse_angstrom_factor,
+        wavelength_angstrom,
+    )
+
+    axes = list(getattr(vectors, "sig_axes", None) or [])
+    if axes:
+        factor = inverse_angstrom_factor(getattr(axes[0], "units", ""),
+                                         wavelength=wavelength_angstrom(signal))
+        if factor is not None:
+            return float(factor)
+    return float(axis_unit_factor(signal) or 1.0)
 
 
 def _coarsened_step_note(fitter, phases, requested_step: float) -> str | None:
@@ -675,7 +697,10 @@ def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
         except Exception:
             device = None
         device_name = device.type if device is not None else "cpu"
-        factor = float(getattr(wiz, "inverse_angstrom_factor", 1.0))
+        # The vectors' units, read off the fitter the preview was built with,
+        # so the map reads them the way the preview did. The wizard used to
+        # keep its own copy, which Generate never set.
+        factor = float(wiz.fitter.inverse_angstrom_factor)
         emit_status(f"Vector Orientation: fitting on {device_name} "
                     f"({total} patterns)…")
         return compute_vector_orientation_quantem(

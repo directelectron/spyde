@@ -219,7 +219,7 @@ class TestVectorOrientationOM:
             nav_shape = (4, 5)
 
         wizard = types.SimpleNamespace(
-            lib=types.SimpleNamespace(inverse_angstrom_factor=1.0),
+            fitter=types.SimpleNamespace(inverse_angstrom_factor=1.0),
             phases=[object()], voltage=200.0, recip_r=1.5)
         calls = []
 
@@ -265,11 +265,62 @@ class TestVectorOrientationOM:
             quantem, "compute_vector_orientation_quantem",
             lambda *a, **k: (seen.update(k), "RESULT")[1])
         wizard = types.SimpleNamespace(
-            lib=types.SimpleNamespace(inverse_angstrom_factor=1.0),
+            fitter=types.SimpleNamespace(inverse_angstrom_factor=1.0),
             phases=[object()], voltage=200.0, recip_r=1.5)
         vom._fit_field(_Vecs(), wizard,
                        {"pair_distance": 0.07, "sigma_excitation": 0.03})
         assert seen["params"] == {"pair_distance": 0.07, "sigma_excitation": 0.03}
+
+    def test_vectors_found_in_nm_are_fitted_in_angstrom(self, monkeypatch):
+        """Vectors found with the detector shown in nm⁻¹ reach the matcher in Å⁻¹,
+        in the preview and in Compute Maps alike.
+
+        Opening a scan puts its axes in Å⁻¹, but the units toggle can show
+        them in nm⁻¹, and vectors found after that are stored in nm⁻¹ while
+        their window is put back in Å⁻¹. Generate read the factor off that
+        window (1.0), and Compute Maps did not read the fitter's at all (1.0
+        again): both read every vector ten times too long.
+        """
+        import spyde.actions.vector_orientation_om as vom
+        import spyde.actions.vector_orientation_quantem as quantem
+        import spyde.torch_device as _gpu
+
+        monkeypatch.setattr(_gpu, "select_device", lambda: None)
+        session = make_session()
+        try:
+            session._add_signal(_multi_disk_4d())
+            _settle(session)
+            src = next(p for p in session._plots
+                       if not p.is_navigator and p.plot_state is not None)
+            session._set_reciprocal_units(src, {"units": "nm^-1"})
+            session._dispatch_toolbar_action(
+                src, "Find Diffraction Vectors",
+                {"sigma": 0.6, "kernel_radius": 3, "threshold": 0.3,
+                 "min_distance": 2, "subpixel": True},
+            )
+            assert _wait(lambda: getattr(session.signal_trees[-1],
+                                         "diffraction_vectors", None) is not None), \
+                "Find Vectors never attached diffraction_vectors"
+            vtree = session.signal_trees[-1]
+            vplot = _signal_plot(session, vtree)
+            vom.vom_generate_library(session, vplot, {
+                "cif_path": CIF, "accelerating_voltage": 200.0,
+                "resolution": 12.0, "minimum_intensity": 1e-4,
+            })
+            assert _wait(lambda: getattr(vtree, "_vom_wizard", None) is not None
+                         and vtree._vom_wizard.fitter is not None), \
+                "correlation plan never built"
+            wizard = vtree._vom_wizard
+            assert wizard.fitter.inverse_angstrom_factor == pytest.approx(0.1)
+
+            seen = {}
+            monkeypatch.setattr(
+                quantem, "compute_vector_orientation_quantem",
+                lambda *a, **k: (seen.update(k), "RESULT")[1])
+            vom._fit_field(vtree.diffraction_vectors, wizard, {})
+            assert seen["inverse_angstrom_factor"] == pytest.approx(0.1)
+        finally:
+            close_session(session)
 
 
 
