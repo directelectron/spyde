@@ -411,7 +411,12 @@ class FitWizard(WizardController):
     # ── the signal being fitted ───────────────────────────────────────────
     @property
     def signal(self):
-        return getattr(self.tree, "current_signal", None) or self.tree.root
+        """The node the window displays — the one the curves are drawn on and
+        the caret's preview fits. After Remove Background that is the
+        subtracted node, and a scan fit of the root would fit the background
+        the user just removed."""
+        state = getattr(self.plot, "plot_state", None)
+        return getattr(state, "current_signal", None) or self.tree.root
 
     def axis(self) -> np.ndarray:
         return np.asarray(self.signal.axes_manager.signal_axes[0].axis, float)

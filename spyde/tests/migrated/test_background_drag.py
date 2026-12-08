@@ -358,3 +358,21 @@ class TestApply:
         inside = (x >= 20.0) & (x <= 100.0)
         original = np.asarray(source.data, float)
         assert np.abs(removed[..., inside]).max() < 0.05 * original[..., inside].max()
+
+
+class TestTheFitFollowsTheRemoval:
+    def test_the_fit_caret_fits_the_subtracted_node(self, window, opened):
+        """Remove Background, then Fit the edges: the Fit caret drew its curves
+        on the displayed node but fitted the root, background and all."""
+        from spyde.actions.fit_action import fit_open
+
+        session, plot, tree, wiz = opened
+        _drag(session, wiz, _Event(20.0, 100.0, "pointer_up"))
+        call_on_loop(session, lambda: bg_apply(session, plot, {}))
+        assert quiesce(session)
+        subtracted = plot.plot_state.current_signal
+        assert subtracted is not tree.root
+
+        call_on_loop(session, lambda: fit_open(session, plot, {}))
+        assert quiesce(session)
+        assert tree._fit_wizard.signal is subtracted
