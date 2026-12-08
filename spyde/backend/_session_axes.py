@@ -531,6 +531,11 @@ def _matching_axes(tree, signal, axis) -> list:
         if position >= len(others):
             continue
         other = others[position]
+        # An overlay node draws on its parent with the parent's own axes, so
+        # the edited axis comes back here; counted twice, its offset was
+        # scaled twice and the origin pixel moved.
+        if other is axis or any(other is each for each in matches):
+            continue
         if (other.name == name and other.units == units
                 and getattr(other, "is_uniform", False)):
             matches.append(other)
