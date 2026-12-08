@@ -120,6 +120,25 @@ def _polar_geometry_key(signal, npt_rad, npt_azim):
     return digest.hexdigest(), int(npt_rad), int(npt_azim)
 
 
+def _slices_with_affine_kept(signal, npt_rad, npt_azim):
+    """``get_slices2d`` on a copy of the stored affine.
+
+    pyxem negates the affine's off-diagonal in place while it builds the
+    slices, so the stored calibration flipped on every call: a tilted ellipse
+    came back mirrored every second integration, and this cache alternated
+    between the right geometry and the wrong one.
+    """
+    affine = signal.metadata.get_item("General.affine_transformation", None)
+    if affine is None:
+        return signal.calibration.get_slices2d(npt_rad, npt_azim)
+    signal.metadata.set_item("General.affine_transformation",
+                             np.array(affine, dtype=float, copy=True))
+    try:
+        return signal.calibration.get_slices2d(npt_rad, npt_azim)
+    finally:
+        signal.metadata.set_item("General.affine_transformation", affine)
+
+
 def polar_geometry(signal, npt_rad, npt_azim):
     """``signal.calibration.get_slices2d(npt_rad, npt_azim)``, remembered per
     detector geometry.
@@ -138,7 +157,7 @@ def polar_geometry(signal, npt_rad, npt_azim):
         if hit is not None:
             _POLAR_GEOMETRY.move_to_end(key)
             return hit
-        geometry = signal.calibration.get_slices2d(npt_rad, npt_azim)
+        geometry = _slices_with_affine_kept(signal, npt_rad, npt_azim)
         _POLAR_GEOMETRY[key] = geometry
         while len(_POLAR_GEOMETRY) > _POLAR_GEOMETRY_SIZE:
             _POLAR_GEOMETRY.popitem(last=False)

@@ -1130,10 +1130,10 @@ export interface WizardEventMessage extends MsgBase {
   type:
     | 'vom_fit'
     | 'vom_library_ready'
-    // Vector Orientation: the detector-scale solve's Apply/Dismiss prompt,
-    // and the ack that Apply wrote the dataset's axes.
-    | 'vom_scale'
-    | 'vom_scale_applied'
+    // Vector Orientation: the distortion solve's Apply/Dismiss prompt, and
+    // the ack that Apply corrected the dataset.
+    | 'vom_distortion'
+    | 'vom_distortion_applied'
     | 'om_library_ready'
     // EBSD Indexing: the dictionary-ready ack and the live best-match readout.
     | 'ebsd_dictionary_ready'

@@ -158,8 +158,8 @@ class PeaksAdapter:
 
     def transformed(self, matrix) -> "PeaksAdapter":
         """A copy with every peak position multiplied by the ``(2, 2)``
-        *matrix* — a detector calibration correction, applied to the peaks
-        rather than to a library that would then need rebuilding."""
+        *matrix* — a calibration correction, applied to the peaks rather
+        than to a library that would then need rebuilding."""
         matrix = np.asarray(matrix, dtype=np.float64)
         out = object.__new__(PeaksAdapter)
         out.shape = self.shape
@@ -260,15 +260,17 @@ _MATCH_FIELDS = ("quats", "corr", "corr_second", "reliability", "mirror")
 #: position of depth, and each pass stops early when it changes nothing.
 RESCUE_PASSES = 3
 
-#: A detector scale error past this (the largest principal stretch, as a
-#: fraction) is corrected and the scan refitted; below it the fit is left as
-#: it is. Half a percent is about the scatter a scan's pooled peaks pin the
-#: scale to, and well under the 2-4 % an uncalibrated camera length gives.
-SCALE_THRESHOLD = 0.005
-#: A refit whose own solve moves the scale by less than this has converged.
-SCALE_CONVERGED = 0.001
-#: Refits at most; the first usually lands within the convergence tolerance.
-SCALE_PASSES = 3
+#: A distortion past this (the largest principal stretch, as a fraction) is
+#: corrected and the scan refitted; below it the fit is left as it is. Half a
+#: percent is about the scatter a scan's pooled peaks pin it to, and well
+#: under the few percent projector lenses commonly give.
+DISTORTION_THRESHOLD = 0.005
+#: A refit whose own solve moves the distortion by less than this has
+#: converged.
+DISTORTION_CONVERGED = 0.001
+#: Refits at most. A real scan takes two or three: the first fit's pairing
+#: only partly sees a distortion it was not corrected for.
+DISTORTION_PASSES = 4
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -292,7 +294,7 @@ def _pairings(orientation_map, match: int = 0,
     The taper suits a per-position fit, where a far pair is more likely a
     wrong one. It does not suit a solve for a systematic offset: it counts a
     pair less the more it is off, so the offset comes out short — measured,
-    about 60 % of a 4 % detector error per pass.
+    about 60 % of a 4 % distortion per pass.
     """
     import torch
 
@@ -391,28 +393,27 @@ def reciprocal_affine(orientation_map, match: int = 0,
 
 
 @dataclass
-class DetectorScale:
-    """The detector's calibration error, solved from every paired peak of a
-    fitted scan at once.
+class PatternDistortion:
+    """The elliptical distortion of the diffraction pattern, solved from
+    every paired peak of a fitted scan at once.
 
-    ``affine`` maps true reciprocal vectors to measured ones,
-    ``measured = affine @ true``; ``stretch`` is its symmetric (polar) part,
-    with whatever rotation the fits parked in it removed. ``scale`` is the
-    isotropic part — measured over true, so 1.025 means every vector reads
-    2.5 % long — and ``radial_scale`` the same number from a 1-D fit of
-    lengths alone, which an ellipse cannot bias. ``ellipticity`` is the
-    stretch's eigenvalue spread over its mean, along ``ellipse_angle_deg``.
+    ``stretch`` is the symmetric ``(2, 2)`` mapping true reciprocal vectors to
+    measured ones, ``measured = stretch @ true``, in the vectors' own
+    ``(kx, ky)`` frame. It is a mean ``scale`` (1.018: every vector reads
+    1.8 % long) times an ellipse of ``ellipticity`` (major over minor axis,
+    minus one) whose major axis lies ``angle_deg`` from +kx toward +ky.
+    Rotation is the fits' own business, one per position, so none is solved
+    here. ``radial_scale`` is the mean scale from lengths alone, which no
+    ellipse can bias.
     """
 
-    affine: np.ndarray
     stretch: np.ndarray
     scale: float
     radial_scale: float
     ellipticity: float
-    ellipse_angle_deg: float
-    #: The isotropic scale each phase gives on its own, library order; NaN
-    #: for a phase with no positions. Agreement between them is what makes
-    #: the answer a property of the detector rather than of one crystal.
+    angle_deg: float
+    #: The mean scale each phase gives on its own, library order; NaN for a
+    #: phase with no positions.
     phase_scales: list
     pairs: int
     #: Each phase's own stretch, ``(2, 2)``, or None where its pairs did not
@@ -429,12 +430,36 @@ class DetectorScale:
             return None
         return all(float(np.abs(m - self.stretch).max()) <= tolerance for m in solved)
 
-    def correction(self, ellipse: bool = False) -> np.ndarray:
-        """``(2, 2)`` to apply to measured vectors so they read true:
-        the inverse stretch, or the inverse isotropic scale."""
-        if ellipse:
-            return np.linalg.inv(self.stretch)
-        return np.eye(2) / self.scale
+    def correction(self) -> np.ndarray:
+        """``(2, 2)`` to apply to measured vectors so they read true."""
+        return np.linalg.inv(self.stretch)
+
+
+def ellipse_parameters(stretch) -> tuple:
+    """``(scale, ellipticity, angle_deg)`` of a symmetric ``(2, 2)``: the mean
+    of its principal stretches, their ratio minus one, and the major axis's
+    angle from +kx toward +ky in ``[0, 180)``."""
+    eigenvalues, eigenvectors = np.linalg.eigh(np.asarray(stretch, float))
+    major = eigenvectors[:, 1]
+    return (float(eigenvalues.mean()),
+            float(eigenvalues[1] / eigenvalues[0] - 1.0),
+            float(np.degrees(np.arctan2(major[1], major[0])) % 180.0))
+
+
+def ellipse_matrix(scale: float, ellipticity: float, angle_deg: float) -> np.ndarray:
+    """The symmetric ``(2, 2)`` that :func:`ellipse_parameters` describes."""
+    angle = np.radians(angle_deg)
+    rotation = np.array([[np.cos(angle), -np.sin(angle)],
+                         [np.sin(angle), np.cos(angle)]])
+    minor = 2.0 * scale / (2.0 + ellipticity)
+    return rotation @ np.diag([minor * (1.0 + ellipticity), minor]) @ rotation.T
+
+
+def symmetric_part(matrix) -> np.ndarray:
+    """The symmetric factor ``S`` of ``matrix = R S`` (polar decomposition):
+    the distortion with any rotation taken out."""
+    _u, singular, vh = np.linalg.svd(np.asarray(matrix, float))
+    return (vh.T * singular) @ vh
 
 
 def _spans_plane(normal: np.ndarray) -> bool:
@@ -446,25 +471,29 @@ def _spans_plane(normal: np.ndarray) -> bool:
     return bool(well_conditioned(torch.as_tensor(normal[None]))[0])
 
 
-def _stretch_of(affine: np.ndarray) -> np.ndarray:
-    """The symmetric factor ``S`` of ``affine = R S``."""
-    _u, singular, vh = np.linalg.svd(affine)
-    return (vh.T * singular) @ vh
+def _symmetric_fit(m1: np.ndarray, m2: np.ndarray) -> np.ndarray:
+    """The symmetric ``S`` minimising ``sum w |t - S s|²``, from
+    ``m1 = sum w t sᵀ`` and ``m2 = sum w s sᵀ`` — three unknowns, so no
+    rotation is fitted into it."""
+    xx, yy, xy = m2[0, 0], m2[1, 1], m2[0, 1]
+    normal = np.array([[xx, 0.0, xy], [0.0, yy, xy], [xy, xy, xx + yy]])
+    a, b, c = np.linalg.solve(normal, [m1[0, 0], m1[1, 1], m1[0, 1] + m1[1, 0]])
+    return np.array([[a, c], [c, b]])
 
 
-def detector_scale(orientation_maps, position_weights,
-                   pair_distance: Optional[float] = None,
-                   sigma_excitation: Optional[float] = None,
-                   device: str = "cpu") -> Optional[DetectorScale]:
-    """Solve the detector's scale from the scan's paired peaks, all positions
-    and all phases together.
+def pattern_distortion(orientation_maps, position_weights,
+                       pair_distance: Optional[float] = None,
+                       sigma_excitation: Optional[float] = None,
+                       device: str = "cpu") -> Optional[PatternDistortion]:
+    """Solve the pattern's elliptical distortion from the scan's paired peaks,
+    all positions and all phases together.
 
     Per position the deformation is only solvable where the pairs span the
     plane, and a row of reflections (the common case on a thin layer) leaves
-    it NaN. Pooled over the scan it is not: each row pins the scale along its
-    own direction, and grains in different orientations cover the rest. A
-    detector property is shared by every phase, so they are pooled too — and
-    solved one by one as well, for the check that they agree.
+    it NaN. Pooled over the scan it is not: each row pins the distortion along
+    its own direction, and grains in other orientations cover the rest. The
+    distortion is the optics', shared by every phase, so they are pooled too
+    — and solved one by one as well, for the check that they agree.
 
     ``position_weights[i]`` is ``(ny, nx)``: how much each position counts
     toward map ``i`` — zero where another phase won. Returns None when
@@ -493,23 +522,18 @@ def detector_scale(orientation_maps, position_weights,
                 float((weight * simulated_length ** 2).sum())])
             pairs += int((weight > 0).sum())
         phase_scales.append(radial[0] / radial[1] if radial[1] > 0 else float("nan"))
-        phase_stretches.append(_stretch_of(m1 @ np.linalg.inv(m2))
-                               if _spans_plane(m2) else None)
+        phase_stretches.append(_symmetric_fit(m1, m2) if _spans_plane(m2) else None)
         pooled_m1 += m1
         pooled_m2 += m2
         pooled_radial += radial
     if pooled_radial[1] <= 0 or not _spans_plane(pooled_m2):
         return None
-    affine = pooled_m1 @ np.linalg.inv(pooled_m2)
-    stretch = _stretch_of(affine)
-    eigenvalues, eigenvectors = np.linalg.eigh(stretch)
-    mean = float(eigenvalues.mean())
-    major = eigenvectors[:, 1]
-    return DetectorScale(
-        affine=affine, stretch=stretch, scale=mean,
+    stretch = _symmetric_fit(pooled_m1, pooled_m2)
+    scale, ellipticity, angle = ellipse_parameters(stretch)
+    return PatternDistortion(
+        stretch=stretch, scale=scale,
         radial_scale=float(pooled_radial[0] / pooled_radial[1]),
-        ellipticity=float((eigenvalues[1] - eigenvalues[0]) / mean),
-        ellipse_angle_deg=float(np.degrees(np.arctan2(major[1], major[0])) % 180.0),
+        ellipticity=ellipticity, angle_deg=angle,
         phase_scales=[float(v) for v in phase_scales], pairs=pairs,
         phase_stretches=phase_stretches)
 
@@ -1361,9 +1385,15 @@ def compute_vector_orientation_quantem(
         progress=None, stopped_flag=None,
         params: Optional[dict] = None,
         on_band=None, band_rows: int = BAND_ROWS, ramp: bool = True,
-        stage=None,
+        stage=None, calibration: Optional[np.ndarray] = None,
         ) -> Optional[VectorOrientationResult]:
     """Orientation, phase and strain for every position, by correlation match.
+
+    ``calibration`` is a ``(2, 2)`` correction the vectors need before they
+    are fitted — the dataset's stored one, which the peak finder does not
+    apply. With ``params["solve_distortion"]`` (the default) the pattern's
+    elliptical distortion is then solved from the fit, corrected, and the
+    field refitted; ``result.distortion_solve`` says what was found.
 
     One plan per phase, each matched and refined over the whole scan and then
     combined per position on the correlation — see :func:`combine_phases` for
@@ -1434,39 +1464,40 @@ def compute_vector_orientation_quantem(
     if not maps:
         return None
 
-    solve_scale = bool(settings.get("solve_scale", True))
+    solve_distortion = bool(settings.get("solve_distortion", True))
+    prior = np.eye(2) if calibration is None else np.asarray(calibration, float)
     correction = np.eye(2)
     passes_log = []
-    fitted = peaks
-    for scale_pass in range(1 + (SCALE_PASSES if solve_scale else 0)):
-        if scale_pass:
+    fitted = peaks if calibration is None else peaks.transformed(prior)
+    for distortion_pass in range(1 + (DISTORTION_PASSES if solve_distortion else 0)):
+        if distortion_pass:
             # The refit costs another match and refinement of every position.
             total_units += 2 * max(1, len(phases)) * total
-            fitted = peaks.transformed(correction)
+            fitted = peaks.transformed(correction @ prior)
         if not _match_and_refine(
                 maps, fitted, rows, columns, band_rows, ramp, on_band, device,
                 pair_distance, sigma_excitation, rescue_passes,
                 _stage, _advance, _stopped, total,
-                refit=_scale_note(correction) if scale_pass else None):
+                refit=distortion_note(np.linalg.inv(correction))
+                if distortion_pass else None):
             return None
-        if not solve_scale:
+        if not solve_distortion:
             break
-        _stage("solving the detector scale from every paired peak…")
+        _stage("solving the elliptical distortion from every paired peak…")
         with accelerator_lock(torch.device(device)):
-            solved = detector_scale(
+            solved = pattern_distortion(
                 maps, _winner_weights(maps), pair_distance=pair_distance,
                 sigma_excitation=sigma_excitation, device=device)
         if solved is None:
             break
         passes_log.append(_pass_summary(maps, solved))
         error = float(np.abs(solved.stretch - np.eye(2)).max())
-        if error < (SCALE_THRESHOLD if scale_pass == 0 else SCALE_CONVERGED):
+        limit = DISTORTION_THRESHOLD if distortion_pass == 0 else DISTORTION_CONVERGED
+        if error < limit or distortion_pass == DISTORTION_PASSES:
             break
-        if scale_pass == SCALE_PASSES:
-            break
-        # The solve on corrected peaks is the residual error, so corrections
-        # compose.
-        correction = solved.correction(ellipse=True) @ correction
+        # The solve on corrected peaks is the residual distortion, so
+        # corrections compose.
+        correction = solved.correction() @ correction
 
     strains = []
     for index, orientation_map in enumerate(maps):
@@ -1485,46 +1516,55 @@ def compute_vector_orientation_quantem(
 
     result = combine_phases(maps, [phase_to_dict(p) for p in phases],
                             strains=strains, params=dict(params or {}))
-    result.scale_solve = (ScaleSolve(correction=correction, passes=passes_log)
-                          if solve_scale else None)
+    result.distortion_solve = (
+        DistortionSolve(correction=correction, prior=prior, passes=passes_log)
+        if solve_distortion else None)
     if progress is not None:
         progress(total_units, total_units)
     return result
 
 
 @dataclass
-class ScaleSolve:
-    """What the detector-scale solve did to a whole-field fit.
+class DistortionSolve:
+    """What the distortion solve did to a whole-field fit.
 
-    ``correction`` is the ``(2, 2)`` the measured vectors were multiplied by
-    for the fit that was kept (the identity when none was needed), and
-    ``passes`` one summary per fit — the first is the scan as calibrated.
+    ``prior`` is the correction the vectors were given before the fit (the
+    dataset's stored calibration, see ``stored_correction`` in
+    ``vector_orientation_om``) and ``correction`` what the solve found on top
+    of it — the identity when nothing more was needed. ``passes`` holds one
+    summary per fit; the first is the scan as it came in.
     """
 
     correction: np.ndarray
     passes: list
+    prior: np.ndarray = None
 
     @property
     def applied(self) -> bool:
         return not np.allclose(self.correction, np.eye(2))
 
     @property
-    def axis_factors(self) -> tuple:
-        """``(x, y)`` to multiply the detector's axis scales by. The diagonal
-        of the correction: an ellipse along a detector axis is exactly two
-        axis scales, and the off-diagonal an axis table cannot hold is
-        reported as ``shear``."""
-        return float(self.correction[0, 0]), float(self.correction[1, 1])
+    def distortion(self) -> np.ndarray:
+        """The symmetric distortion the solve removed, ``measured = D @ true``."""
+        return symmetric_part(np.linalg.inv(self.correction))
 
     @property
-    def shear(self) -> float:
-        return float(0.5 * (self.correction[0, 1] + self.correction[1, 0]))
+    def total_correction(self) -> np.ndarray:
+        """Everything applied to the vectors as found: prior, then solve."""
+        prior = np.eye(2) if self.prior is None else np.asarray(self.prior)
+        return np.asarray(self.correction) @ prior
+
+    def parameters(self) -> tuple:
+        """``(scale, ellipticity, angle_deg)`` of :attr:`distortion`."""
+        return ellipse_parameters(self.distortion)
 
 
-def _scale_note(correction) -> str:
-    """``"x −2.8 %, y +0.2 %"`` — the correction a refit applies, in words."""
-    x, y = correction[0, 0] - 1.0, correction[1, 1] - 1.0
-    return f"x {100 * x:+.1f} %, y {100 * y:+.1f} %"
+def distortion_note(distortion) -> str:
+    """``"3.1 % elliptical at 177°, 1.8 % over-scaled"``, in words."""
+    scale, ellipticity, angle = ellipse_parameters(symmetric_part(distortion))
+    sense = "over" if scale >= 1.0 else "under"
+    return (f"{100 * ellipticity:.1f} % elliptical at {angle:.0f}°, "
+            f"{100 * abs(scale - 1):.1f} % {sense}-scaled")
 
 
 def _winner_weights(maps) -> list:
@@ -1541,14 +1581,13 @@ def _winner_weights(maps) -> list:
     return weights
 
 
-def _pass_summary(maps, solved: "DetectorScale") -> dict:
+def _pass_summary(maps, solved: "PatternDistortion") -> dict:
     """The numbers a before/after comparison of one fit needs."""
     correlation = np.stack([m.corr[..., 0].cpu().numpy() for m in maps]).max(axis=0)
     fitted = correlation > 0
     return {
         "scale": solved.scale, "radial_scale": solved.radial_scale,
-        "ellipticity": solved.ellipticity,
-        "ellipse_angle_deg": solved.ellipse_angle_deg,
+        "ellipticity": solved.ellipticity, "angle_deg": solved.angle_deg,
         "stretch": solved.stretch.tolist(),
         "phase_scales": list(solved.phase_scales), "pairs": solved.pairs,
         "phase_stretches": [None if m is None else m.tolist()
@@ -1566,7 +1605,7 @@ def _match_and_refine(maps, peaks, rows, columns, band_rows, ramp, on_band,
     refine the reassembled field. False when stopped.
 
     The plans are reused across a scale refit: a plan is the crystal's
-    reciprocal lattice, which a detector correction does not change."""
+    reciprocal lattice, which a calibration correction does not change."""
     import torch
 
     prefix = f"refitting ({refit}): " if refit else ""
@@ -1642,7 +1681,7 @@ class SinglePatternFit:
     matched_residual: float = float("nan")
     #: The residual over the STRONG measured peaks alone (at least
     #: :data:`STRONG_PEAK_FRACTION` of the brightest diffracted peak, the
-    #: zero beam excluded). A detector that sees faint disks the simulation
+    #: zero beam excluded). A peak finder that sees faint disks the simulation
     #: leaves out raises ``residual`` on a fit that is right; this is the
     #: number that says whether the bright spots sit on the template.
     strong_residual: float = float("nan")
@@ -1674,9 +1713,11 @@ class SinglePatternFitter:
     path's. Measured on sped_ag: median correlation 0.425 against 0.944.
     """
 
-    #: The detector correction a whole-field fit solved (see
-    #: :class:`ScaleSolve`), applied to every pattern before it is fitted so
-    #: the preview fits what Compute Maps fitted. Replaced, never mutated.
+    #: The calibration correction the vectors need — the dataset's stored one
+    #: and whatever a whole-field fit solved on top (see
+    #: :class:`DistortionSolve`) — applied to every pattern before it is
+    #: fitted, so the preview fits what Compute Maps fitted. Replaced, never
+    #: mutated.
     correction = np.eye(2)
 
     def __init__(self, crystals, peaks, energy_ev: float, k_max: float,
@@ -1930,7 +1971,7 @@ class SinglePatternFitter:
                 strong_residual = float(np.median(nearest[strong]))
         else:
             residual, n_matched, matched_residual = float("nan"), 0, float("nan")
-        # Drawn on the detector as it is calibrated, so the spots land on the
+        # Drawn on the pattern as it is calibrated, so the spots land on the
         # disks the user sees rather than where the correction moved them.
         drawn = (fitted_spots @ np.linalg.inv(np.asarray(self.correction)).T
                  ).astype(np.float32)

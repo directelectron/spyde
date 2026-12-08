@@ -196,6 +196,16 @@ def inverse_angstrom_factor(unit, *, wavelength: float | None = None
     return None
 
 
+def inverse_angstrom_per_pixel(axis, signal=None) -> float | None:
+    """Å⁻¹ per pixel along *axis*, or None when it is not reciprocal (*signal*
+    supplies the beam energy an axis in mrad needs)."""
+    wavelength = wavelength_angstrom(signal) if signal is not None else None
+    factor = inverse_angstrom_factor(getattr(axis, "units", ""), wavelength=wavelength)
+    if factor is None:
+        return None
+    return float(axis.scale) * float(factor)
+
+
 def is_unlabelled(units) -> bool:
     """Did this axis simply never say what it is in?
 

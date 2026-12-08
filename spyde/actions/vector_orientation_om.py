@@ -37,7 +37,7 @@ DEFAULTS = dict(
     in_plane_resolution=5.0,
     minimum_intensity=1e-4,
     smooth=False,
-    solve_scale=True,
+    solve_distortion=True,
     rescue_passes=3,
     smooth_orientations=False,
     grain_threshold_deg=5.0,
@@ -109,13 +109,14 @@ class VomWizard(WizardController):
             "name": "Smooth strain (TV)", "type": "bool", "default": False,
             "tab": "Run",
         },
-        # On by default: a detector a few percent off is the common case, and
-        # it costs the fit more than the strain map — rows of reflections
-        # slide off their templates. Solved from every phase together, so it
-        # assumes the scan's average lattice is the CIF's; a scan that is
-        # really strained throughout turns it off.
-        "solve_scale": {
-            "name": "Solve detector scale", "type": "bool", "default": True,
+        # On by default: projector lenses leave a pattern a few percent
+        # elliptical and off-scale as a matter of course, and it costs the
+        # fit more than the strain map — rows of reflections slide off their
+        # templates. Solved from every phase together, so it assumes the
+        # scan's average lattice is the CIF's; a scan that is really strained
+        # throughout turns it off.
+        "solve_distortion": {
+            "name": "Solve elliptical distortion", "type": "bool", "default": True,
             "tab": "Run",
         },
         # How many times the neighbour rescue runs over the field: a position
@@ -306,6 +307,9 @@ def vom_generate_library(session, plot, payload) -> None:
                     inverse_angstrom_factor=factor,
                     angle_step_zone_axis_deg=float(resolution),
                     angle_step_in_plane_deg=float(in_plane))
+                # The dataset's stored correction, which the peak finder
+                # did not apply, so the preview fits what Run will.
+                fitter.correction = stored_correction(vecs, tree)
                 overlay = attach_quantem_orientation_overlay(
                     vecs, fitter, tree,
                     on_fit=lambda fit: _emit_vom_fit(wid, fit, names))
@@ -580,8 +584,8 @@ def vom_run(session, plot, payload) -> None:
             fit_params[key] = float(value)
     fit_params["rescue_passes"] = int(
         payload.get("rescue_passes", DEFAULTS["rescue_passes"]))
-    fit_params["solve_scale"] = bool(
-        payload.get("solve_scale", DEFAULTS["solve_scale"]))
+    fit_params["solve_distortion"] = bool(
+        payload.get("solve_distortion", DEFAULTS["solve_distortion"]))
     smooth_orientations = bool(payload.get("smooth_orientations",
                                            DEFAULTS["smooth_orientations"]))
     grain_threshold = float(payload.get("grain_threshold_deg",
@@ -622,12 +626,11 @@ def vom_run(session, plot, payload) -> None:
                 emit_status("Vector Orientation: smoothing orientations…")
                 result = smooth_orientation_field(result, threshold_deg=grain_threshold)
             tree.vector_orientation = result
-            _adopt_scale_solve(tree, wiz, result)
+            _adopt_distortion_solve(tree, wiz, result)
             _build_result_windows(session, tree.root, result, smooth=smooth,
                                   ipf_tree=ipf_tree)
             emit_status("Vector Orientation map complete")
-            _emit_scale_prompt(session, tree, wiz, result,
-                               getattr(src, "window_id", None))
+            _emit_distortion_prompt(tree, result, getattr(src, "window_id", None))
         except Exception as e:
             emit_error(f"Compute Maps failed: {e}")
             log.exception("Compute Maps failed")
@@ -644,95 +647,159 @@ def vom_run(session, plot, payload) -> None:
         raise
 
 
-def _adopt_scale_solve(tree, wiz, result) -> None:
-    """Hand the detector correction Compute Maps solved to the crosshair
-    preview, so the pattern under the crosshair is fitted — and its template
-    drawn — the way the map was, and redraw it."""
-    solve = getattr(result, "scale_solve", None)
-    wiz.scale_solve = solve
+def _adopt_distortion_solve(tree, wiz, result) -> None:
+    """Hand the correction Compute Maps used — the stored one and what it
+    solved on top — to the crosshair preview, so the pattern under the
+    crosshair is fitted, and its template drawn, the way the map was."""
+    solve = getattr(result, "distortion_solve", None)
+    wiz.distortion_solve = solve
     if not hasattr(wiz.fitter, "correction"):
         return
-    wiz.fitter.correction = (np.asarray(solve.correction, float)
-                             if solve is not None else np.eye(2))
+    if solve is not None:
+        wiz.fitter.correction = solve.total_correction
     if wiz.overlay is not None:
         try:
             from spyde.actions.vector_overlay import set_vector_orientation_params
             set_vector_orientation_params(tree, wiz.overlay)
         except Exception as e:
-            log.debug("redrawing the preview with the solved scale failed: %s", e)
+            log.debug("redrawing the preview with the solved distortion failed: %s", e)
 
 
-def _scale_source(tree):
-    """The dataset whose detector the vectors on *tree* were found on — the
-    tree to write a corrected scale to."""
+def _vectors_source(tree):
+    """The dataset the vectors on *tree* were found on — where a corrected
+    calibration is read from and written to."""
     return getattr(tree, "vectors_source", None) or tree
 
 
-def scale_prompt(tree, result) -> dict | None:
+# ── The stored calibration ─────────────────────────────────────────────────
+#
+# A pattern's elliptical distortion is kept where pyxem keeps it, as the
+# dataset's ``General.affine_transformation`` (``signal.calibration.affine``),
+# which azimuthal integration and so template orientation mapping already
+# apply. pyxem's 3x3 is in (row, column) order with its off-diagonal negated,
+# and maps where a reflection belongs to where it is recorded; the
+# conversions below are to and from the (kx, ky) ``measured = M @ true`` the
+# vector fit works in. The isotropic part of a correction is not stored there
+# but in the axis scales, which is what the scale means.
+
+AFFINE_KEY = "General.affine_transformation"
+
+
+def affine_from_distortion(distortion) -> np.ndarray:
+    """pyxem's 3x3 for a ``(2, 2)`` (kx, ky) distortion."""
+    m = np.asarray(distortion, float)
+    return np.array([[m[1, 1], -m[0, 1], 0.0],
+                     [-m[1, 0], m[0, 0], 0.0],
+                     [0.0, 0.0, 1.0]])
+
+
+def distortion_from_affine(affine) -> np.ndarray:
+    """The ``(2, 2)`` (kx, ky) distortion a pyxem 3x3 describes; the
+    identity for none."""
+    if affine is None:
+        return np.eye(2)
+    a = np.asarray(affine, float)
+    return np.array([[a[1, 1], -a[0, 1]],
+                     [-a[1, 0], a[0, 0]]])
+
+
+def stored_correction(vectors, tree) -> np.ndarray:
+    """``(2, 2)`` that brings *vectors* to the dataset's current calibration.
+
+    The peak finder does not apply the stored distortion, so its inverse is
+    always owed. And the vectors keep the pixel scale they were found with
+    (``found_pixel_scale``), so a scale corrected since — by Apply — is owed
+    too: re-running on the same vectors starts from the corrected pattern
+    rather than solving the same correction again.
+    """
+    if tree is None:
+        return np.eye(2)
+    from spyde.metadata_extract import _displayed_signal
+    from spyde.reciprocal_units import inverse_angstrom_per_pixel
+    signal = _displayed_signal(_vectors_source(tree))
+    axes = list(signal.axes_manager.signal_axes)[:2]
+    found = getattr(vectors, "found_pixel_scale", None)
+    scale = np.eye(2)
+    if found is not None and len(axes) == 2:
+        now = [inverse_angstrom_per_pixel(axis, signal) for axis in axes]
+        if all(value is not None for value in now) and all(found):
+            scale = np.diag([now[0] / found[0], now[1] / found[1]])
+    ellipse = distortion_from_affine(signal.metadata.get_item(AFFINE_KEY, None))
+    return np.linalg.inv(ellipse) @ scale
+
+
+def distortion_prompt(result) -> dict | None:
     """What the renderer's Apply/Dismiss prompt needs, or None when the
     solve found nothing to correct.
 
-    ``x_percent``/``y_percent`` are how far each detector axis reads long
-    (positive: every vector too long, the scale too large); ``scale_x``/
-    ``scale_y`` are the corrected per-pixel scales the dataset would get."""
-    solve = getattr(result, "scale_solve", None)
+    ``scale_percent`` is how far the pattern reads over-scaled (positive:
+    every vector too long); ``ellipticity_percent`` its major over minor
+    axis, minus one, along ``angle_deg`` from +kx toward +ky."""
+    solve = getattr(result, "distortion_solve", None)
     if solve is None or not solve.applied or not solve.passes:
         return None
-    from spyde.drawing.plots.plot import _clean_units
-    from spyde.metadata_extract import _displayed_signal
-    source = _scale_source(tree)
-    axes = list(_displayed_signal(source).axes_manager.signal_axes)[:2]
-    x_factor, y_factor = solve.axis_factors
+    scale, ellipticity, angle = solve.parameters()
     first, last = solve.passes[0], solve.passes[-1]
     return {
-        "x_percent": 100.0 * (1.0 / x_factor - 1.0),
-        "y_percent": 100.0 * (1.0 / y_factor - 1.0),
-        "scale_x": float(axes[0].scale) * x_factor,
-        "scale_y": float(axes[1].scale) * y_factor,
-        "old_scale_x": float(axes[0].scale), "old_scale_y": float(axes[1].scale),
-        "units": _clean_units(getattr(axes[0], "units", "")),
-        "shear_percent": 100.0 * solve.shear,
+        "scale_percent": 100.0 * (scale - 1.0),
+        "ellipticity_percent": 100.0 * ellipticity,
+        "angle_deg": angle,
         "phases": [str(m.get("name", "")) for m in (result.phases_meta or [])],
         "phases_agree": first.get("phases_agree"),
-        "dataset": source.root.metadata.get_item("General.title", "dataset"),
         "correlation_before": first.get("correlation_median"),
         "correlation_after": last.get("correlation_median"),
         "refits": max(0, len(solve.passes) - 1),
     }
 
 
-def _emit_scale_prompt(session, tree, wiz, result, window_id) -> None:
-    prompt = scale_prompt(tree, result)
-    message = {"type": "vom_scale", "window_id": window_id, "found": prompt is not None}
+def _emit_distortion_prompt(tree, result, window_id) -> None:
+    prompt = distortion_prompt(result)
+    message = {"type": "vom_distortion", "window_id": window_id,
+               "found": prompt is not None}
     if prompt is not None:
+        source = _vectors_source(tree)
+        message["dataset"] = source.root.metadata.get_item("General.title", "dataset")
         message.update(prompt)
     emit(message)
 
 
-def vom_apply_scale(session, plot, payload) -> None:
-    """'Apply' on the detector-scale prompt: write the corrected scale to the
-    dataset's detector axes through the axes table's own edit, so the dock's
-    Axes row shows it and every later tool reads it. The vectors already found
-    keep their calibration; Compute Maps corrects them itself."""
+def vom_apply_correction(session, plot, payload) -> None:
+    """'Apply' on the distortion prompt: correct the dataset the vectors were
+    found on — its scale in the axes, its ellipse in the calibration affine
+    (see :func:`apply_distortion_to_dataset`)."""
     src, tree = _src_plot_tree(session, plot)
-    wiz = getattr(tree, "_vom_wizard", None) if tree is not None else None
     result = getattr(tree, "vector_orientation", None) if tree is not None else None
-    if wiz is None or result is None or scale_prompt(tree, result) is None:
-        emit_error("Detector scale: run Compute Maps with Solve detector scale first")
+    if result is None or distortion_prompt(result) is None:
+        emit_error("Distortion: run Compute Maps with Solve elliptical distortion first")
         return
-    apply_scale_to_dataset(session, _scale_source(tree), result.scale_solve)
-    title = _scale_source(tree).root.metadata.get_item("General.title", "the dataset")
-    emit({"type": "vom_scale_applied", "window_id": getattr(src, "window_id", None),
-          "ok": True})
-    emit_status(f"Detector scale applied to {title}. Find Diffraction Vectors "
-                f"again to carry it into new vectors.")
+    source = _vectors_source(tree)
+    apply_distortion_to_dataset(session, source, result.distortion_solve.distortion)
+    title = source.root.metadata.get_item("General.title", "the dataset")
+    emit({"type": "vom_distortion_applied",
+          "window_id": getattr(src, "window_id", None), "ok": True})
+    emit_status(f"Distortion correction applied to {title}.")
 
 
-def apply_scale_to_dataset(session, source_tree, solve) -> None:
-    """Multiply *source_tree*'s two detector axis scales by the solve's
-    per-axis factors, one ``set_axis`` edit each (which keeps the origin
-    pixel where it was and recalibrates every plot of the tree)."""
+def apply_distortion_to_dataset(session, source_tree, distortion) -> None:
+    """Correct *source_tree* for *distortion* (``measured = D @ true``, on
+    top of whatever the dataset already stores).
+
+    The isotropic part divides both axis scales alike, through the axes
+    table's own edit — which keeps the origin pixel and recalibrates every
+    plot of the tree. The rest, a unit-mean ellipse, is composed into the
+    stored calibration affine, where azimuthal integration applies it and
+    the vector fit reads it back (:func:`stored_correction`). An ellipse is
+    never written into the axis scales: its axes lie at any angle.
+    """
+    from spyde.actions.vector_orientation_quantem import (
+        ellipse_parameters,
+        symmetric_part,
+    )
     from spyde.metadata_extract import _displayed_signal
+    distortion = symmetric_part(distortion)
+    scale, _ellipticity, _angle = ellipse_parameters(distortion)
+    ellipse = distortion / scale
+
     signal = _displayed_signal(source_tree)
     plot = next((p for p in session._plots
                  if not getattr(p, "is_navigator", False)
@@ -740,11 +807,37 @@ def apply_scale_to_dataset(session, source_tree, solve) -> None:
     if plot is None:
         raise RuntimeError("the dataset has no open signal window")
     every_axis = list(signal.axes_manager._axes)
-    for axis, factor in zip(list(signal.axes_manager.signal_axes)[:2],
-                            solve.axis_factors):
+    for axis in list(signal.axes_manager.signal_axes)[:2]:
         index = next(i for i, each in enumerate(every_axis) if each is axis)
         session._set_axis(plot, {"index": index, "field": "scale",
-                                 "value": float(axis.scale) * float(factor)})
+                                 "value": float(axis.scale) / scale})
+
+    stored = distortion_from_affine(signal.metadata.get_item(AFFINE_KEY, None))
+    combined = symmetric_part(stored @ ellipse)
+    combined = combined / ellipse_parameters(combined)[0]
+    affine = affine_from_distortion(combined)
+    # Every node of the tree, so a binned or cropped view integrates the same.
+    for node in _tree_signals(source_tree):
+        node.metadata.set_item(AFFINE_KEY, affine.copy())
+    session._emit_metadata(source_tree)
+
+
+def _tree_signals(tree) -> list:
+    """The root and every node of *tree* still showing the same pattern —
+    signal axes in the root's units, not an integration's radius and angle,
+    and a dataset rather than an overlay drawn on one."""
+    from hyperspy.signal import BaseSignal
+
+    def units(signal):
+        return [getattr(axis, "units", "") for axis in signal.axes_manager.signal_axes]
+
+    signals = [tree.root]
+    walk = getattr(tree, "walk", None)
+    for node in (walk() if walk is not None else []):
+        signal = getattr(node, "signal", None)
+        if isinstance(signal, BaseSignal) and signal is not tree.root                 and units(signal) == units(tree.root):
+            signals.append(signal)
+    return signals
 
 
 def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
@@ -811,7 +904,8 @@ def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
             angle_step_in_plane_deg=float(getattr(
                 wiz, "in_plane_resolution", DEFAULTS["in_plane_resolution"])),
             device=device_name, progress=_progress, stage=_stage,
-            stopped_flag=stopped_flag, params=params, on_band=on_band)
+            stopped_flag=stopped_flag, params=params, on_band=on_band,
+            calibration=stored_correction(vecs, tree))
     finally:
         if tree is not None and hasattr(tree, "unregister_cancel"):
             tree.unregister_cancel(flag=stopped_flag)
@@ -938,16 +1032,16 @@ def phase_legend_key(result):
 def strain_note(result) -> str:
     """One line for the strain window: what the zero of the map means, and
     why positions are blank."""
-    solve = getattr(result, "scale_solve", None)
-    blank = "blank: one row of spots"
+    solve = getattr(result, "distortion_solve", None)
+    blank = "blank = one spot row"
     if solve is not None and solve.applied:
-        return f"Scale solved: 0 = mean lattice · {blank}"
+        return f"Distortion solved: 0 = mean lattice · {blank}"
     strain = np.asarray(result.strain, float)
     if not np.isfinite(strain[..., :2]).any():
         return "Blank: one row of spots, strain needs two directions"
     median = 100.0 * float(np.nanmedian(strain[..., :2]))
     if abs(median) >= 100.0 * 0.005:
-        return f"Median {median:+.1f} %: check detector scale · {blank}"
+        return f"Median {median:+.1f} %: check calibration · {blank}"
     return f"Median {median:+.1f} % · {blank}"
 
 
