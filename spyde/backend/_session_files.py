@@ -15,6 +15,7 @@ import logging
 import os
 import threading
 import time
+import zipfile
 
 import numpy as np
 import hyperspy.api as hs
@@ -114,10 +115,14 @@ def _path_ext(path: str) -> str:
 
 def _is_supported_dataset_path(path: str) -> bool:
     """True if ``path`` is a loadable dataset — a regular file, OR a directory
-    store (`.zspy`/`.zarr`). A plain `os.path.isfile` wrongly rejects the latter."""
+    store (`.zspy`/`.zarr`). A plain `os.path.isfile` wrongly rejects the latter.
+
+    A `.zspy`/`.zarr` can also be one zip file holding the store, which is how
+    a Zarr dataset travels (a data repository download is one). The Open
+    dialog offers it among the files, so it has to load as one too."""
     ext = _path_ext(path)
     if ext in _DIR_DATASET_EXTS:
-        return os.path.isdir(path)
+        return os.path.isdir(path) or zipfile.is_zipfile(path)
     return os.path.isfile(path)
 
 

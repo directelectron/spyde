@@ -26,6 +26,20 @@ def _write_zspy_4d(tmp_path, name="scan", nav=(4, 5), sig=(8, 8)):
     return str(p)
 
 
+def _write_zip_zspy(tmp_path, name="zipped", nav=(4, 5), sig=(8, 8)):
+    """A .zspy written as a single zip file rather than a folder."""
+    import zarr
+
+    ny, nx = nav[1], nav[0]
+    s = hs.signals.Signal2D(np.zeros((ny, nx, sig[1], sig[0]), dtype=np.float32))
+    s.set_signal_type("electron_diffraction")
+    p = tmp_path / f"{name}.zspy"
+    store = zarr.storage.ZipStore(str(p), mode="w")
+    s.save(store)
+    store.close()
+    return str(p)
+
+
 class TestZspyPathHelpers:
     def test_zspy_in_supported_exts(self):
         assert ".zspy" in SUPPORTED_EXTS
@@ -39,6 +53,19 @@ class TestZspyPathHelpers:
 
     def test_missing_zspy_dir_is_not_supported(self, tmp_path):
         assert _is_supported_dataset_path(str(tmp_path / "nope.zspy")) is False
+
+    def test_a_zipped_zspy_is_a_dataset(self, tmp_path):
+        """A .zspy that is one zip file — how a data repository serves a Zarr
+        store — is a dataset too; it used to be reported "Folder not found"."""
+        p = _write_zip_zspy(tmp_path)
+        import os
+        assert os.path.isfile(p)
+        assert _is_supported_dataset_path(p) is True
+
+    def test_a_file_named_zspy_that_is_not_a_zip_is_not(self, tmp_path):
+        p = tmp_path / "junk.zspy"
+        p.write_bytes(b"not a store")
+        assert _is_supported_dataset_path(str(p)) is False
 
     def test_regular_file_still_works(self, tmp_path):
         f = tmp_path / "a.hspy"
@@ -60,6 +87,14 @@ class TestZspyOpen:
         # DIRECTLY, no nav-shape prompt (that's only for ambiguous raw .mrc/.tif).
         session._load_file_thread(p)
         assert getattr(session, "_pending_load", None) is None   # no prompt
+        assert len(session.signal_trees) == 1
+        root = session.signal_trees[0].root
+        assert tuple(root.axes_manager.navigation_shape) == (4, 5)
+
+    def test_open_zipped_zspy_loads(self, window, tmp_path):
+        session = window["window"]
+        p = _write_zip_zspy(tmp_path, nav=(4, 5))
+        session._load_file_thread(p)
         assert len(session.signal_trees) == 1
         root = session.signal_trees[0].root
         assert tuple(root.axes_manager.navigation_shape) == (4, 5)
