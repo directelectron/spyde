@@ -12,7 +12,11 @@
  *               and Å⁻¹ on the wire, as the schema declares them.
  *   4 Run     — fit every position with Refine's settings → `vom_run` (IPF-Z +
  *               εxx/εyy/εxy windows). No strain cap: the matcher solves the
- *               deformation in closed form and has nothing to bound.
+ *               deformation in closed form and has nothing to bound. With
+ *               "Solve detector scale" the run corrects the detector's scale
+ *               from every paired peak and refits; when it had to, a prompt
+ *               offers to write the corrected scale to the dataset
+ *               (`vom_apply_scale`).
  */
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
@@ -31,10 +35,25 @@ interface Props {
 }
 
 interface VomFit {
-  ok: boolean; exx?: number; eyy?: number; exy?: number
-  residual?: number; friedel?: number | null; matched?: number
+  ok: boolean; exx?: number | null; eyy?: number | null; exy?: number | null
+  residual?: number | null; friedel?: number | null; matched?: number
   // The same distance over the matched peaks alone; null with none matched.
   matched_residual?: number | null
+  // Over the strong diffracted peaks only: the number that says whether the
+  // bright spots sit on the template (faint disks the simulation leaves out
+  // inflate `residual` on a fit that is right).
+  strong_residual?: number | null
+  correlation?: number | null; reliability?: number | null
+  phase?: string
+}
+
+// The detector-scale solve's offer, as `vom_scale` sends it.
+interface VomScale {
+  found: boolean
+  x_percent?: number; y_percent?: number
+  scale_x?: number; scale_y?: number; units?: string
+  phases?: string[]; phases_agree?: boolean | null
+  dataset?: string
 }
 
 // Per-window wizard state, kept OUTSIDE the component so it survives the
@@ -46,6 +65,7 @@ interface VomSaved {
   pairDistance: number; sigmaExcitation: number
   smooth: boolean; rescuePasses: number
   smoothOrientations: boolean; grainThreshold: number; libReady: boolean
+  solveScale: boolean
 }
 const _vomStore = new Map<number, VomSaved>()
 
@@ -64,6 +84,8 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   const [smoothOrientations, setSmoothOrientations] = React.useState(saved?.smoothOrientations ?? false)
   const [grainThreshold, setGrainThreshold] = React.useState(saved?.grainThreshold ?? 5.0)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
+  const [solveScale, setSolveScale] = React.useState(saved?.solveScale ?? true)
+  const [scalePrompt, setScalePrompt] = React.useState<VomScale | null>(null)
   const [fit, setFit] = React.useState<VomFit | null>(null)
   // Null until something has been run: the phases' own state says what is next.
   const [status, setStatus] = React.useState<string | null>(
@@ -76,9 +98,10 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   React.useEffect(() => {
     _vomStore.set(windowId, { tab, voltage, resolution, inPlaneResolution, minInt,
       pairDistance, sigmaExcitation, smooth, rescuePasses,
-      smoothOrientations, grainThreshold, libReady })
+      smoothOrientations, grainThreshold, libReady, solveScale })
   }, [windowId, tab, voltage, resolution, inPlaneResolution, minInt, pairDistance,
-      sigmaExcitation, smooth, rescuePasses, smoothOrientations, grainThreshold, libReady])
+      sigmaExcitation, smooth, rescuePasses, smoothOrientations, grainThreshold, libReady,
+      solveScale])
 
   // Debounced live refine — a pending refine is cancelled on unmount so
   // vom_refine can't fire at a torn-down preview mid-debounce.
@@ -104,6 +127,18 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   // Live single-pattern fit readout streamed from the backend overlay.
   useWizardEvent('spyde:vom_fit', windowId, (d) => {
     setFit(d as unknown as VomFit)
+  })
+
+  // Sent at the end of every run; one that corrected the detector scale
+  // offers to keep it.
+  useWizardEvent('spyde:vom_scale', windowId, (d) => {
+    const offer = d as unknown as VomScale
+    setScalePrompt(offer.found ? offer : null)
+    setStatus(offer.found ? 'Maps ready: detector scale solved and refitted.' : 'Maps ready.')
+  })
+  useWizardEvent('spyde:vom_scale_applied', windowId, () => {
+    setScalePrompt(null)
+    setStatus('Detector scale applied to the dataset.')
   })
 
   const generate = () => {
@@ -134,10 +169,13 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
     setStatus('Computing orientation + strain maps…')
     sendAction('vom_run', { pair_distance: pairDistance, sigma_excitation: sigmaExcitation, smooth,
       rescue_passes: rescuePasses, smooth_orientations: smoothOrientations,
-      grain_threshold_deg: grainThreshold }, windowId)
+      grain_threshold_deg: grainThreshold, solve_scale: solveScale }, windowId)
+    setScalePrompt(null)
   }
 
-  const pct = (v?: number) => (v === undefined ? '—' : `${(v * 100).toFixed(2)}%`)
+  // A strain the fit could not solve (one row of spots) arrives as null.
+  const pct = (v?: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%`)
+  const num = (v?: number | null, digits = 2) => (v == null ? '—' : v.toFixed(digits))
 
   return (
     <WizardShell testid="vector-orientation-wizard" title="Vector Orientation Mapping" posStyle={caretPos}
@@ -145,6 +183,12 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
       statusError={statusError}>
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `vom-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
+
+      {scalePrompt && (
+        <ScalePrompt offer={scalePrompt}
+          onApply={() => sendAction('vom_apply_scale', {}, windowId)}
+          onDismiss={() => setScalePrompt(null)} />
+      )}
 
       {tab === 'Load' && (
         <div style={S.page}>
@@ -184,11 +228,21 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
             unpaired, too large and one spot claims its neighbours. Excitation σ
             is how far off the Ewald sphere a reflection may sit and still be
             treated as excited. Defaults 0.05 and 0.04 Å⁻¹.</div>
-          <div data-testid="vom-strain-readout" style={S.hint}>
-            {fit && fit.ok
-              ? `εxx=${pct(fit.exx)}  εyy=${pct(fit.eyy)}  εxy=${pct(fit.exy)}  ·  resid=${fit.residual?.toFixed(4)}  matched=${fit.matched}  matched resid=${fit.matched_residual?.toFixed(4) ?? '–'}`
-              : 'No fit yet — move the crosshair to a pattern with ≥5 vectors.'}
-          </div>
+          {fit && fit.ok ? (
+            <div data-testid="vom-strain-readout" style={S.hint}>
+              <div data-testid="vom-fit-quality">
+                <b>{fit.phase ?? '—'}</b>{`  ·  correlation ${num(fit.correlation)}  ·  reliability ${num(fit.reliability)}`}
+              </div>
+              <div>{`strong spots off by ${num(fit.strong_residual, 3)} Å⁻¹  ·  ${fit.matched ?? 0} matched`}</div>
+              <div>{fit.exx == null
+                ? 'Strain: — (one row of spots; strain needs two directions)'
+                : `εxx ${pct(fit.exx)}  εyy ${pct(fit.eyy)}  εxy ${pct(fit.exy)}`}</div>
+            </div>
+          ) : (
+            <div data-testid="vom-strain-readout" style={S.hint}>
+              No fit yet — move the crosshair to a pattern with ≥5 vectors.
+            </div>
+          )}
         </div>
       )}
 
@@ -197,6 +251,11 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
           <div style={S.hint}>Fits every position with the settings from Refine,
             then opens the orientation map and the strain maps.</div>
           <Check testid="vom-smooth" checked={smooth} onChange={setSmooth} label="Smooth strain (TV)" />
+          <Check testid="vom-solve-scale" checked={solveScale} onChange={setSolveScale}
+            label="Solve detector scale" />
+          <div style={S.hint}>Corrects the detector scale from every matched spot,
+            all phases together, and refits. Assumes the average lattice is
+            unstrained.</div>
           <Check testid="vom-smooth-orientations" checked={smoothOrientations}
             onChange={setSmoothOrientations} label="Smooth orientations" />
           {smoothOrientations && (
@@ -220,5 +279,46 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
         </div>
       )}
     </WizardShell>
+  )
+}
+
+
+const signedPercent = (v?: number) => `${(v ?? 0) >= 0 ? '+' : '−'}${Math.abs(v ?? 0).toFixed(1)}%`
+
+/** The detector-scale offer: how far off, whether the phases agree, and the
+ *  corrected scale Apply would write. Non-modal — the maps are already
+ *  corrected either way; this only decides whether the dataset keeps it. */
+function ScalePrompt({ offer, onApply, onDismiss }: {
+  offer: VomScale; onApply: () => void; onDismiss: () => void
+}) {
+  const x = offer.x_percent ?? 0
+  const y = offer.y_percent ?? 0
+  const units = offer.units || 'Å⁻¹'
+  const phases = offer.phases ?? []
+  const agreement = phases.length > 1 && offer.phases_agree != null
+    ? (offer.phases_agree ? `${phases.join(' and ')} agree` : `${phases.join(' and ')} disagree`)
+    : null
+  const sameBothWays = Math.abs(x - y) < 0.3
+  const off = sameBothWays
+    ? `${signedPercent((x + y) / 2)}`
+    : `x ${signedPercent(x)}, y ${signedPercent(y)}`
+  const scale = (v?: number) => (v == null ? '—' : v.toPrecision(4))
+  return (
+    <div data-testid="vom-scale-prompt" style={{
+      margin: '6px 0', padding: '6px 8px', borderRadius: 4,
+      border: '1px solid var(--accent, #89b4fa)', background: 'rgba(137,180,250,0.10)',
+      fontSize: 11, lineHeight: 1.4,
+    }}>
+      <div>
+        Detector scale looks {off} off{agreement ? ` (${agreement})` : ''}.
+        {' '}Apply {sameBothWays ? scale(offer.scale_x) : `${scale(offer.scale_x)} × ${scale(offer.scale_y)}`} {units}/px
+        {offer.dataset ? ` to ${offer.dataset}` : ' to the dataset'}?
+      </div>
+      <div style={{ opacity: 0.7 }}>Assumes the average lattice is unstrained.</div>
+      <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+        <button data-testid="vom-scale-apply" style={S.primary} onClick={onApply}>Apply</button>
+        <button data-testid="vom-scale-dismiss" onClick={onDismiss}>Dismiss</button>
+      </div>
+    </div>
   )
 }

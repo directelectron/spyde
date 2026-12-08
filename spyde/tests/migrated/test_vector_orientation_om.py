@@ -539,7 +539,9 @@ class TestTheBandsRampUp:
             stage=stages.append)
         assert stages[0].startswith("building the correlation plan")
         assert any(s.startswith("matching rows 1-1") for s in stages)
-        assert stages[-1].startswith("refining")
+        assert any(s.startswith("refining") for s in stages)
+        assert any(s.startswith("solving the detector scale") for s in stages)
+        assert stages[-1].startswith("solving strain")
 
 
 class TestAnUnphysicalStrainIsNotAStrain:
@@ -703,3 +705,228 @@ class TestRefineIpfTogglesWithTheAction:
         wizard._closed = True
         wizard.ensure_refine_ipf(session=None)
         assert opened == []
+
+
+def _zone_axis_scan(x_scale: float, y_scale: float, ny: int = 3, nx: int = 4):
+    """Silver patterns down six zone axes at random in-plane angles, as a
+    detector ``x_scale`` / ``y_scale`` too long along each axis would record
+    them — the zero beam included, as a peak finder reports it."""
+    import torch
+    from orix.crystal_map import Phase
+    from scipy.spatial.transform import Rotation
+
+    from spyde.actions.vector_orientation_quantem import phase_to_crystal
+    from spyde.signals.diffraction_vectors import (
+        LEGACY_N_COLS,
+        SpyDEDiffractionVectors,
+    )
+
+    phase = Phase.from_cif(CIF)
+    crystal = phase_to_crystal(phase)
+    crystal.calculate_structure_factors(k_max=1.2)
+    zones = [(0, 0, 1), (0, 1, 1), (1, 1, 1), (1, 1, 2), (0, 1, 2), (1, 2, 3)]
+    angles = np.random.default_rng(0).uniform(0.0, 360.0, ny * nx)
+    rows, offsets = [], [0]
+    for position, (iy, ix) in enumerate(np.ndindex(ny, nx)):
+        zone = np.asarray(zones[position % len(zones)], float)
+        align, _ = Rotation.align_vectors([[0, 0, 1]], [zone / np.linalg.norm(zone)])
+        rotation = Rotation.from_euler("z", angles[position], degrees=True) * align
+        x, y, z, w = rotation.as_quat()
+        pattern = crystal.generate_pattern(
+            torch.tensor([w, x, y, z], dtype=torch.float64), energy_ev=200e3,
+            sigma_excitation=0.02)
+        qx, qy, intensity = (pattern[k].cpu().numpy() for k in ("qx", "qy", "intensity"))
+        strong = intensity > 0.02 * intensity.max()
+        rows.append([ix, iy, 0.0, 0.0, -1.0, 10 * intensity.max()])
+        for kx, ky, value in zip(qx[strong], qy[strong], intensity[strong]):
+            rows.append([ix, iy, kx * x_scale, ky * y_scale, -1.0, value])
+        offsets.append(len(rows))
+    flat = np.asarray(rows, dtype=np.float32).reshape(-1, LEGACY_N_COLS)
+    offsets = np.asarray(offsets, dtype=np.int64)
+    vectors = SpyDEDiffractionVectors(
+        flat_buffer=flat, nav_offsets=[np.arange(ny + 1) * nx, offsets],
+        nav_shape=(ny, nx), full_nav_shape=(ny, nx), sig_shape=(64, 64),
+        sig_axes=None, kernel_radius_px=1.0, kernel_radius_data=0.02,
+        offsets=offsets)
+    return vectors, phase
+
+
+def _fit(vectors, phase, solve_scale):
+    from spyde.actions.vector_orientation_quantem import (
+        compute_vector_orientation_quantem,
+    )
+    return compute_vector_orientation_quantem(
+        vectors, [phase], energy_ev=200e3, k_max=1.2,
+        angle_step_zone_axis_deg=3.0, device="cpu",
+        params={"solve_scale": solve_scale})
+
+
+class TestTheDetectorScaleIsSolved:
+    """A detector a few percent off slides every row of reflections off its
+    template and shows up as a uniform strain. Pooled over the scan's paired
+    peaks the error is measurable, and the field is refitted without it."""
+
+    def test_a_three_percent_scale_is_recovered_and_the_refit_improves(self):
+        vectors, phase = _zone_axis_scan(1.03, 1.03)
+        as_calibrated = _fit(vectors, phase, solve_scale=False)
+        solved = _fit(vectors, phase, solve_scale=True)
+
+        solve = solved.scale_solve
+        assert solve.applied
+        x_factor, y_factor = solve.axis_factors
+        assert x_factor == pytest.approx(1 / 1.03, rel=0.002)
+        assert y_factor == pytest.approx(1 / 1.03, rel=0.002)
+        assert abs(solve.shear) < 0.002
+
+        # The uniform "strain" the error showed up as is gone ...
+        before = np.nanmedian(np.asarray(as_calibrated.strain)[..., :2])
+        after = np.nanmedian(np.asarray(solved.strain)[..., :2])
+        assert before == pytest.approx(-0.03, abs=0.005)
+        assert abs(after) < 0.002
+        # ... and the templates fit better.
+        assert np.median(solved.coarse_score) > np.median(as_calibrated.coarse_score)
+        first, last = solve.passes[0], solve.passes[-1]
+        assert last["correlation_median"] > first["correlation_median"]
+
+    def test_an_ellipse_is_solved_per_axis(self):
+        vectors, phase = _zone_axis_scan(1.04, 0.99)
+        solve = _fit(vectors, phase, solve_scale=True).scale_solve
+        x_factor, y_factor = solve.axis_factors
+        assert x_factor == pytest.approx(1 / 1.04, rel=0.002)
+        assert y_factor == pytest.approx(1 / 0.99, rel=0.002)
+        assert solve.passes[0]["ellipticity"] == pytest.approx(0.05, abs=0.005)
+
+    def test_a_calibrated_detector_is_left_alone(self):
+        vectors, phase = _zone_axis_scan(1.0, 1.0)
+        solve = _fit(vectors, phase, solve_scale=True).scale_solve
+        assert not solve.applied
+        assert len(solve.passes) == 1, "no refit when nothing needed correcting"
+
+    def test_off_means_off(self):
+        vectors, phase = _zone_axis_scan(1.03, 1.03)
+        assert _fit(vectors, phase, solve_scale=False).scale_solve is None
+
+
+class TestTheScaleIsOffered:
+    def test_apply_writes_the_dataset_axes(self, monkeypatch):
+        """Apply goes through the axes table's own edit: the dataset the
+        vectors were found on gets the corrected per-pixel scale, and the
+        origin pixel stays where it was."""
+        import spyde.torch_device as _gpu
+        from spyde.actions.vector_orientation_om import apply_scale_to_dataset
+        from spyde.actions.vector_orientation_quantem import ScaleSolve
+
+        monkeypatch.setattr(_gpu, "select_device", lambda: None)
+        session = make_session()
+        try:
+            vtree = _make_vectors_tree(session)
+            source = vtree.vectors_source
+            assert source is not vtree
+            axes = list(source.root.axes_manager.signal_axes)
+            before = [(float(a.scale), float(a.offset)) for a in axes]
+            origin = [-o / s for s, o in before]
+
+            solve = ScaleSolve(correction=np.diag([0.97, 1.01]), passes=[{}])
+            apply_scale_to_dataset(session, source, solve)
+
+            # The edit re-pushes every plot of the dataset; let those land
+            # here rather than in whichever test runs next.
+            _settle(session)
+            after = [(float(a.scale), float(a.offset)) for a in axes]
+            assert after[0][0] == pytest.approx(before[0][0] * 0.97)
+            assert after[1][0] == pytest.approx(before[1][0] * 1.01)
+            assert [-o / s for s, o in after] == pytest.approx(origin)
+        finally:
+            close_session(session)
+
+    def test_the_prompt_says_how_far_and_what_to_apply(self):
+        from spyde.actions.vector_orientation_om import scale_prompt
+        from spyde.actions.vector_orientation_quantem import ScaleSolve
+
+        class _Axis:
+            def __init__(self, scale):
+                self.scale, self.units = scale, "A^-1"
+
+        class _Signal:
+            def __init__(self):
+                self.axes_manager = types.SimpleNamespace(
+                    signal_axes=[_Axis(0.01), _Axis(0.01)])
+                self.metadata = types.SimpleNamespace(
+                    get_item=lambda key, default=None: "CuNb")
+
+        signal = _Signal()
+        tree = types.SimpleNamespace(root=signal, vectors_source=None)
+        result = types.SimpleNamespace(
+            phases_meta=[{"name": "Cu"}, {"name": "Nb"}],
+            scale_solve=ScaleSolve(
+                correction=np.diag([1 / 1.025, 1 / 1.025]),
+                passes=[{"phases_agree": True, "correlation_median": 0.8},
+                        {"phases_agree": True, "correlation_median": 0.85}]))
+        import spyde.metadata_extract as metadata_extract
+        original = metadata_extract._displayed_signal
+        metadata_extract._displayed_signal = lambda t: t.root
+        try:
+            prompt = scale_prompt(tree, result)
+        finally:
+            metadata_extract._displayed_signal = original
+        assert prompt["x_percent"] == pytest.approx(2.5)
+        assert prompt["scale_x"] == pytest.approx(0.01 / 1.025)
+        assert prompt["phases"] == ["Cu", "Nb"] and prompt["phases_agree"] is True
+
+        result.scale_solve = ScaleSolve(correction=np.eye(2), passes=[{}])
+        assert scale_prompt(tree, result) is None, "nothing to offer"
+
+
+class TestTheResultIsLegible:
+    def test_the_readout_names_the_phase(self, monkeypatch):
+        import spyde.actions.vector_orientation_om as vom
+        sent = []
+        monkeypatch.setattr(vom, "emit", sent.append)
+        fit = types.SimpleNamespace(
+            strain=np.array([np.nan] * 3), residual=0.4, n_matched=4,
+            matched_residual=0.003, strong_residual=0.004, phase_index=1,
+            correlation=0.9, reliability=0.2)
+        vom._emit_vom_fit(7, fit, ["Cu", "Nb"])
+        assert sent[0]["phase"] == "Nb"
+        assert sent[0]["strong_residual"] == pytest.approx(0.004)
+        assert sent[0]["exx"] is None
+
+
+    def test_the_zero_beam_and_faint_peaks_do_not_score_the_fit(self):
+        from spyde.actions.vector_orientation_quantem import strong_peaks
+        peaks = np.array([[0.0, 0.0, 1e5],      # zero beam
+                          [0.48, 0.0, 1e4],     # strong
+                          [-0.48, 0.0, 9e3],    # strong
+                          [0.7, 0.3, 40.0]])    # faint
+        assert strong_peaks(peaks, 0.05).tolist() == [False, True, True, False]
+
+    def test_the_phase_chip_has_a_legend(self):
+        from spyde.actions.vector_orientation_om import phase_legend_key
+        result = TestThePhaseMapAndItsChips._result([[0, 1], [1, 0]],
+                                                    [[0.9, 0.8], [0.0, 0.7]])
+        rgba, labels = phase_legend_key(result)
+        assert [label["text"].split()[0] for label in labels] == ["Cu", "Nb", "no"]
+        assert labels[0]["text"].endswith("67%")
+        assert rgba.shape[-1] == 4 and rgba[..., 3].any()
+
+    def test_quality_chips_are_blank_where_nothing_fitted(self):
+        from spyde.actions.vector_orientation_om import quality_views
+        result = TestThePhaseMapAndItsChips._result([[0, 1], [1, 0]],
+                                                    [[0.9, 0.8], [0.0, 0.7]])
+        result.reliability = np.full((2, 2), 0.2, np.float32)
+        views = {label: image for label, image, _ in quality_views(result)}
+        assert list(views) == ["Correlation", "Reliability"]
+        assert np.isnan(views["Correlation"][1, 0])
+        assert views["Correlation"][0, 0] == pytest.approx(0.9)
+
+    def test_the_strain_note_says_what_zero_means(self):
+        from spyde.actions.vector_orientation_om import strain_note
+        from spyde.actions.vector_orientation_quantem import ScaleSolve
+        result = TestThePhaseMapAndItsChips._result([[0, 0]], [[0.9, 0.9]])
+        result.strain = np.full((1, 2, 3), -0.03, np.float32)
+        result.scale_solve = None
+        assert "check detector scale" in strain_note(result)
+        result.scale_solve = ScaleSolve(correction=np.diag([0.97, 0.97]), passes=[{}])
+        assert "mean lattice" in strain_note(result)
+        assert "one row of spots" in strain_note(result)
+        assert len(strain_note(result)) <= 65, "one line on a small window"

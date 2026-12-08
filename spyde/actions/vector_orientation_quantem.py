@@ -156,6 +156,21 @@ class PeaksAdapter:
         row, column = index
         return self._cells[row * self.shape[1] + column]
 
+    def transformed(self, matrix) -> "PeaksAdapter":
+        """A copy with every peak position multiplied by the ``(2, 2)``
+        *matrix* — a detector calibration correction, applied to the peaks
+        rather than to a library that would then need rebuilding."""
+        matrix = np.asarray(matrix, dtype=np.float64)
+        out = object.__new__(PeaksAdapter)
+        out.shape = self.shape
+        out.metadata = dict(self.metadata)
+        out._cells = []
+        for cell in self._cells:
+            array = cell.array.copy()
+            array[:, :2] = array[:, :2] @ matrix.T
+            out._cells.append(_Cell(array))
+        return out
+
     def select_fields(self, *names) -> "PeaksAdapter":
         if tuple(names) != PEAK_FIELDS:
             raise NotImplementedError(
@@ -245,22 +260,39 @@ _MATCH_FIELDS = ("quats", "corr", "corr_second", "reliability", "mirror")
 #: position of depth, and each pass stops early when it changes nothing.
 RESCUE_PASSES = 3
 
+#: A detector scale error past this (the largest principal stretch, as a
+#: fraction) is corrected and the scan refitted; below it the fit is left as
+#: it is. Half a percent is about the scatter a scan's pooled peaks pin the
+#: scale to, and well under the 2-4 % an uncalibrated camera length gives.
+SCALE_THRESHOLD = 0.005
+#: A refit whose own solve moves the scale by less than this has converged.
+SCALE_CONVERGED = 0.001
+#: Refits at most; the first usually lands within the convergence tolerance.
+SCALE_PASSES = 3
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Strain
 # ─────────────────────────────────────────────────────────────────────────────
 
-def reciprocal_affine(orientation_map, match: int = 0,
-                      pair_distance: Optional[float] = None,
-                      sigma_excitation: Optional[float] = None,
-                      min_pairs: int = 4, device: str = "cpu",
-                      chunk: int = 2048):
-    """Per-position ``A`` mapping simulated to measured peaks, in reciprocal
-    space — ``(ny, nx, 2, 2)`` and the pair count, NaN where too few paired.
+def _pairings(orientation_map, match: int = 0,
+               pair_distance: Optional[float] = None,
+               sigma_excitation: Optional[float] = None,
+               device: str = "cpu", chunk: int = 2048, taper: bool = True):
+    """The fitted orientation's simulated peaks paired with the measured ones,
+    a chunk of positions at a time.
 
-    Separate from :func:`strain_from_orientation_map` because the overlay wants
-    the map itself, to draw the simulated pattern where the fit actually puts
-    it rather than where an unstrained crystal would.
+    Yields ``(start, stop, simulated, target, weight)``: per position the
+    simulated reflections ``(B, G, 2)``, the measured peak nearest each
+    ``(B, G, 2)``, and the pair's weight ``(B, G)`` — the measured intensity,
+    tapered to zero at the pairing distance (unless *taper* is off), and zero
+    for a reflection that is not excited or has no measured peak near it. All
+    in Å⁻¹.
+
+    The taper suits a per-position fit, where a far pair is more likely a
+    wrong one. It does not suit a solve for a systematic offset: it counts a
+    pair less the more it is off, so the offset comes out short — measured,
+    about 60 % of a 4 % detector error per pass.
     """
     import torch
 
@@ -297,10 +329,6 @@ def reciprocal_affine(orientation_map, match: int = 0,
     wavelength = orientation_map.wavelength
     quats = orientation_map.quats[..., match, :].reshape(-1, 4).to(
         device=device, dtype=dtype)
-    eye = torch.eye(2, dtype=dtype, device=device)
-
-    affine = torch.full((quats.shape[0], 2, 2), float("nan"), dtype=dtype, device=device)
-    pair_count = torch.zeros(quats.shape[0], dtype=torch.long, device=device)
 
     for start in range(0, quats.shape[0], chunk):
         stop = min(start + chunk, quats.shape[0])
@@ -311,11 +339,40 @@ def reciprocal_affine(orientation_map, match: int = 0,
         distance = torch.cdist(simulated, measured[start:stop])
         nearest_distance, nearest = distance.min(dim=-1)
         paired = (torch.abs(excitation) < 2 * sigma) & (nearest_distance < delta)
-        weight = torch.gather(weights[start:stop], 1, nearest) * (
-            1 - nearest_distance / delta).clamp_min(0) * paired
+        weight = torch.gather(weights[start:stop], 1, nearest) * paired
+        if taper:
+            weight = weight * (1 - nearest_distance / delta).clamp_min(0)
         target = torch.gather(
             measured[start:stop], 1, nearest[..., None].expand(-1, -1, 2))
+        yield start, stop, simulated, target, weight
 
+
+def reciprocal_affine(orientation_map, match: int = 0,
+                      pair_distance: Optional[float] = None,
+                      sigma_excitation: Optional[float] = None,
+                      min_pairs: int = 4, device: str = "cpu",
+                      chunk: int = 2048):
+    """Per-position ``A`` mapping simulated to measured peaks, in reciprocal
+    space — ``(ny, nx, 2, 2)`` and the pair count, NaN where too few paired.
+
+    Separate from :func:`strain_from_orientation_map` because the overlay wants
+    the map itself, to draw the simulated pattern where the fit actually puts
+    it rather than where an unstrained crystal would.
+    """
+    import torch
+
+    dtype = torch.float64
+    rows, columns = orientation_map.quats.shape[:2]
+    positions = rows * columns
+    eye = torch.eye(2, dtype=dtype, device=torch.device(device))
+    affine = torch.full((positions, 2, 2), float("nan"), dtype=dtype,
+                        device=torch.device(device))
+    pair_count = torch.zeros(positions, dtype=torch.long, device=torch.device(device))
+
+    for start, stop, simulated, target, weight in _pairings(
+            orientation_map, match=match, pair_distance=pair_distance,
+            sigma_excitation=sigma_excitation, device=device, chunk=chunk):
+        paired = weight > 0
         # A = (sum w q_meas q_simᵀ)(sum w q_sim q_simᵀ)⁻¹
         m1 = torch.einsum("bp,bpi,bpj->bij", weight, target, simulated)
         m2 = torch.einsum("bp,bpi,bpj->bij", weight, simulated, simulated)
@@ -331,6 +388,130 @@ def reciprocal_affine(orientation_map, match: int = 0,
 
     return (affine.reshape(rows, columns, 2, 2),
             pair_count.reshape(rows, columns))
+
+
+@dataclass
+class DetectorScale:
+    """The detector's calibration error, solved from every paired peak of a
+    fitted scan at once.
+
+    ``affine`` maps true reciprocal vectors to measured ones,
+    ``measured = affine @ true``; ``stretch`` is its symmetric (polar) part,
+    with whatever rotation the fits parked in it removed. ``scale`` is the
+    isotropic part — measured over true, so 1.025 means every vector reads
+    2.5 % long — and ``radial_scale`` the same number from a 1-D fit of
+    lengths alone, which an ellipse cannot bias. ``ellipticity`` is the
+    stretch's eigenvalue spread over its mean, along ``ellipse_angle_deg``.
+    """
+
+    affine: np.ndarray
+    stretch: np.ndarray
+    scale: float
+    radial_scale: float
+    ellipticity: float
+    ellipse_angle_deg: float
+    #: The isotropic scale each phase gives on its own, library order; NaN
+    #: for a phase with no positions. Agreement between them is what makes
+    #: the answer a property of the detector rather than of one crystal.
+    phase_scales: list
+    pairs: int
+    #: Each phase's own stretch, ``(2, 2)``, or None where its pairs did not
+    #: span the plane. The comparison that says the phases agree: their
+    #: radial scales alone differ under an ellipse, because each phase's
+    #: reflections sample different directions of it.
+    phase_stretches: list = None
+
+    def phases_agree(self, tolerance: float = 0.01) -> Optional[bool]:
+        """Whether every phase that could be solved alone gives the pooled
+        stretch to within *tolerance*; None with fewer than two."""
+        solved = [m for m in (self.phase_stretches or []) if m is not None]
+        if len(solved) < 2:
+            return None
+        return all(float(np.abs(m - self.stretch).max()) <= tolerance for m in solved)
+
+    def correction(self, ellipse: bool = False) -> np.ndarray:
+        """``(2, 2)`` to apply to measured vectors so they read true:
+        the inverse stretch, or the inverse isotropic scale."""
+        if ellipse:
+            return np.linalg.inv(self.stretch)
+        return np.eye(2) / self.scale
+
+
+def _spans_plane(normal: np.ndarray) -> bool:
+    """Whether a ``sum w s sᵀ`` normal matrix pins both directions."""
+    import torch
+
+    if not np.isfinite(normal).all():
+        return False
+    return bool(well_conditioned(torch.as_tensor(normal[None]))[0])
+
+
+def _stretch_of(affine: np.ndarray) -> np.ndarray:
+    """The symmetric factor ``S`` of ``affine = R S``."""
+    _u, singular, vh = np.linalg.svd(affine)
+    return (vh.T * singular) @ vh
+
+
+def detector_scale(orientation_maps, position_weights,
+                   pair_distance: Optional[float] = None,
+                   sigma_excitation: Optional[float] = None,
+                   device: str = "cpu") -> Optional[DetectorScale]:
+    """Solve the detector's scale from the scan's paired peaks, all positions
+    and all phases together.
+
+    Per position the deformation is only solvable where the pairs span the
+    plane, and a row of reflections (the common case on a thin layer) leaves
+    it NaN. Pooled over the scan it is not: each row pins the scale along its
+    own direction, and grains in different orientations cover the rest. A
+    detector property is shared by every phase, so they are pooled too — and
+    solved one by one as well, for the check that they agree.
+
+    ``position_weights[i]`` is ``(ny, nx)``: how much each position counts
+    toward map ``i`` — zero where another phase won. Returns None when
+    nothing paired.
+    """
+    import torch
+
+    pooled_m1, pooled_m2 = np.zeros((2, 2)), np.zeros((2, 2))
+    pooled_radial = np.zeros(2)
+    phase_scales, phase_stretches, pairs = [], [], 0
+    for orientation_map, position_weight in zip(orientation_maps, position_weights):
+        position_weight = torch.as_tensor(
+            np.asarray(position_weight, float).reshape(-1), dtype=torch.float64,
+            device=torch.device(device))
+        m1, m2, radial = np.zeros((2, 2)), np.zeros((2, 2)), np.zeros(2)
+        for start, stop, simulated, target, weight in _pairings(
+                orientation_map, pair_distance=pair_distance,
+                sigma_excitation=sigma_excitation, device=device, taper=False):
+            weight = weight * position_weight[start:stop, None]
+            m1 += torch.einsum("bp,bpi,bpj->ij", weight, target, simulated).cpu().numpy()
+            m2 += torch.einsum("bp,bpi,bpj->ij", weight, simulated, simulated).cpu().numpy()
+            # Lengths alone: sum w |t||s| / sum w |s|², blind to direction.
+            simulated_length = simulated.norm(dim=-1)
+            radial += np.array([
+                float((weight * target.norm(dim=-1) * simulated_length).sum()),
+                float((weight * simulated_length ** 2).sum())])
+            pairs += int((weight > 0).sum())
+        phase_scales.append(radial[0] / radial[1] if radial[1] > 0 else float("nan"))
+        phase_stretches.append(_stretch_of(m1 @ np.linalg.inv(m2))
+                               if _spans_plane(m2) else None)
+        pooled_m1 += m1
+        pooled_m2 += m2
+        pooled_radial += radial
+    if pooled_radial[1] <= 0 or not _spans_plane(pooled_m2):
+        return None
+    affine = pooled_m1 @ np.linalg.inv(pooled_m2)
+    stretch = _stretch_of(affine)
+    eigenvalues, eigenvectors = np.linalg.eigh(stretch)
+    mean = float(eigenvalues.mean())
+    major = eigenvectors[:, 1]
+    return DetectorScale(
+        affine=affine, stretch=stretch, scale=mean,
+        radial_scale=float(pooled_radial[0] / pooled_radial[1]),
+        ellipticity=float((eigenvalues[1] - eigenvalues[0]) / mean),
+        ellipse_angle_deg=float(np.degrees(np.arctan2(major[1], major[0])) % 180.0),
+        phase_scales=[float(v) for v in phase_scales], pairs=pairs,
+        phase_stretches=phase_stretches)
 
 
 #: The weakest direction of a pairing must carry at least this fraction of
@@ -1253,11 +1434,147 @@ def compute_vector_orientation_quantem(
     if not maps:
         return None
 
-    parts = [[] for _ in maps]
-    for row_start, row_stop in band_schedule(rows, band_rows, ramp):
+    solve_scale = bool(settings.get("solve_scale", True))
+    correction = np.eye(2)
+    passes_log = []
+    fitted = peaks
+    for scale_pass in range(1 + (SCALE_PASSES if solve_scale else 0)):
+        if scale_pass:
+            # The refit costs another match and refinement of every position.
+            total_units += 2 * max(1, len(phases)) * total
+            fitted = peaks.transformed(correction)
+        if not _match_and_refine(
+                maps, fitted, rows, columns, band_rows, ramp, on_band, device,
+                pair_distance, sigma_excitation, rescue_passes,
+                _stage, _advance, _stopped, total,
+                refit=_scale_note(correction) if scale_pass else None):
+            return None
+        if not solve_scale:
+            break
+        _stage("solving the detector scale from every paired peak…")
+        with accelerator_lock(torch.device(device)):
+            solved = detector_scale(
+                maps, _winner_weights(maps), pair_distance=pair_distance,
+                sigma_excitation=sigma_excitation, device=device)
+        if solved is None:
+            break
+        passes_log.append(_pass_summary(maps, solved))
+        error = float(np.abs(solved.stretch - np.eye(2)).max())
+        if error < (SCALE_THRESHOLD if scale_pass == 0 else SCALE_CONVERGED):
+            break
+        if scale_pass == SCALE_PASSES:
+            break
+        # The solve on corrected peaks is the residual error, so corrections
+        # compose.
+        correction = solved.correction(ellipse=True) @ correction
+
+    strains = []
+    for index, orientation_map in enumerate(maps):
         if _stopped():
             return None
-        _stage(f"matching rows {row_start + 1}-{row_stop} of {rows}…")
+        _stage(f"solving strain for phase {index + 1} of {len(maps)}…")
+        with accelerator_lock(torch.device(device)):
+            strain, _pairs = strain_from_orientation_map(
+                orientation_map, device=device, pair_distance=pair_distance,
+                sigma_excitation=sigma_excitation)
+        strains.append(strain)
+
+    if _stopped():
+        return None
+    from spyde.signals.orientation_map import phase_to_dict
+
+    result = combine_phases(maps, [phase_to_dict(p) for p in phases],
+                            strains=strains, params=dict(params or {}))
+    result.scale_solve = (ScaleSolve(correction=correction, passes=passes_log)
+                          if solve_scale else None)
+    if progress is not None:
+        progress(total_units, total_units)
+    return result
+
+
+@dataclass
+class ScaleSolve:
+    """What the detector-scale solve did to a whole-field fit.
+
+    ``correction`` is the ``(2, 2)`` the measured vectors were multiplied by
+    for the fit that was kept (the identity when none was needed), and
+    ``passes`` one summary per fit — the first is the scan as calibrated.
+    """
+
+    correction: np.ndarray
+    passes: list
+
+    @property
+    def applied(self) -> bool:
+        return not np.allclose(self.correction, np.eye(2))
+
+    @property
+    def axis_factors(self) -> tuple:
+        """``(x, y)`` to multiply the detector's axis scales by. The diagonal
+        of the correction: an ellipse along a detector axis is exactly two
+        axis scales, and the off-diagonal an axis table cannot hold is
+        reported as ``shear``."""
+        return float(self.correction[0, 0]), float(self.correction[1, 1])
+
+    @property
+    def shear(self) -> float:
+        return float(0.5 * (self.correction[0, 1] + self.correction[1, 0]))
+
+
+def _scale_note(correction) -> str:
+    """``"x −2.8 %, y +0.2 %"`` — the correction a refit applies, in words."""
+    x, y = correction[0, 0] - 1.0, correction[1, 1] - 1.0
+    return f"x {100 * x:+.1f} %, y {100 * y:+.1f} %"
+
+
+def _winner_weights(maps) -> list:
+    """Per map, ``(ny, nx)``: the position's reliability where that phase
+    won the match, zero elsewhere — so the scale is solved from confident
+    positions, each counted once, under the phase that explains it."""
+    correlation = np.stack([m.corr[..., 0].cpu().numpy() for m in maps])
+    winner = correlation.argmax(axis=0)
+    weights = []
+    for index, orientation_map in enumerate(maps):
+        reliability = np.nan_to_num(orientation_map.reliability.cpu().numpy())
+        won = (winner == index) & (correlation[index] > 0)
+        weights.append(np.where(won, np.clip(reliability, 0.0, None), 0.0))
+    return weights
+
+
+def _pass_summary(maps, solved: "DetectorScale") -> dict:
+    """The numbers a before/after comparison of one fit needs."""
+    correlation = np.stack([m.corr[..., 0].cpu().numpy() for m in maps]).max(axis=0)
+    fitted = correlation > 0
+    return {
+        "scale": solved.scale, "radial_scale": solved.radial_scale,
+        "ellipticity": solved.ellipticity,
+        "ellipse_angle_deg": solved.ellipse_angle_deg,
+        "stretch": solved.stretch.tolist(),
+        "phase_scales": list(solved.phase_scales), "pairs": solved.pairs,
+        "phase_stretches": [None if m is None else m.tolist()
+                            for m in (solved.phase_stretches or [])],
+        "phases_agree": solved.phases_agree(),
+        "correlation_median": (float(np.median(correlation[fitted]))
+                               if fitted.any() else float("nan")),
+    }
+
+
+def _match_and_refine(maps, peaks, rows, columns, band_rows, ramp, on_band,
+                      device, pair_distance, sigma_excitation, rescue_passes,
+                      stage, advance, stopped, total, refit=None) -> bool:
+    """Match every position against each phase's plan a band at a time, then
+    refine the reassembled field. False when stopped.
+
+    The plans are reused across a scale refit: a plan is the crystal's
+    reciprocal lattice, which a detector correction does not change."""
+    import torch
+
+    prefix = f"refitting ({refit}): " if refit else ""
+    parts = [[] for _ in maps]
+    for row_start, row_stop in band_schedule(rows, band_rows, ramp):
+        if stopped():
+            return False
+        stage(f"{prefix}matching rows {row_start + 1}-{row_stop} of {rows}…")
         band = _RowBand(peaks, row_start, row_stop)
         for orientation_map, phase_parts in zip(maps, parts):
             orientation_map.peaks = band
@@ -1265,17 +1582,16 @@ def compute_vector_orientation_quantem(
                 orientation_map.match_orientations(progress_bar=False)
             phase_parts.append({name: getattr(orientation_map, name)
                                 for name in _MATCH_FIELDS})
-            _advance(band.shape[0] * columns)
+            advance(band.shape[0] * columns)
         if on_band is not None:
             quats, phase_index = _band_winner(
                 [phase_parts[-1] for phase_parts in parts])
             on_band(row_start, row_stop, quats, phase_index)
 
-    strains = []
     for index, (orientation_map, phase_parts) in enumerate(zip(maps, parts)):
-        if _stopped():
-            return None
-        _stage(f"refining phase {index + 1} of {len(maps)} and solving strain…")
+        if stopped():
+            return False
+        stage(f"{prefix}refining phase {index + 1} of {len(maps)}…")
         orientation_map.peaks = peaks
         for name in _MATCH_FIELDS:
             setattr(orientation_map, name,
@@ -1288,21 +1604,8 @@ def compute_vector_orientation_quantem(
             orientation_map.refine_orientations(
                 progress_bar=False, pair_distance=pair_distance,
                 sigma_excitation=sigma_excitation, **passes)
-            strain, _pairs = strain_from_orientation_map(
-                orientation_map, device=device, pair_distance=pair_distance,
-                sigma_excitation=sigma_excitation)
-        strains.append(strain)
-        _advance(total)
-
-    if _stopped():
-        return None
-    from spyde.signals.orientation_map import phase_to_dict
-
-    result = combine_phases(maps, [phase_to_dict(p) for p in phases],
-                            strains=strains, params=dict(params or {}))
-    if progress is not None:
-        progress(total_units, total_units)
-    return result
+        advance(total)
+    return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1337,6 +1640,12 @@ class SinglePatternFit:
     #: so a peak finder that sees more of a pattern raises it without the fit
     #: getting any worse.
     matched_residual: float = float("nan")
+    #: The residual over the STRONG measured peaks alone (at least
+    #: :data:`STRONG_PEAK_FRACTION` of the brightest diffracted peak, the
+    #: zero beam excluded). A detector that sees faint disks the simulation
+    #: leaves out raises ``residual`` on a fit that is right; this is the
+    #: number that says whether the bright spots sit on the template.
+    strong_residual: float = float("nan")
 
 
 class SinglePatternFitter:
@@ -1364,6 +1673,11 @@ class SinglePatternFitter:
     and every correlation comes out low and not comparable with the batch
     path's. Measured on sped_ag: median correlation 0.425 against 0.944.
     """
+
+    #: The detector correction a whole-field fit solved (see
+    #: :class:`ScaleSolve`), applied to every pattern before it is fitted so
+    #: the preview fits what Compute Maps fitted. Replaced, never mutated.
+    correction = np.eye(2)
 
     def __init__(self, crystals, peaks, energy_ev: float, k_max: float,
                  angle_step_zone_axis_deg: float = 1.0,
@@ -1543,8 +1857,9 @@ class SinglePatternFitter:
 
         if inverse_angstrom_factor is None:
             inverse_angstrom_factor = self.inverse_angstrom_factor
-        peaks = _OnePosition(_rows_to_peaks(rows, inverse_angstrom_factor),
-                             metadata=self._metadata)
+        measured_peaks = _rows_to_peaks(rows, inverse_angstrom_factor)
+        measured_peaks[:, :2] = measured_peaks[:, :2] @ np.asarray(self.correction).T
+        peaks = _OnePosition(measured_peaks, metadata=self._metadata)
         if peaks.peak_counts[0] < self.min_peaks:
             return None
 
@@ -1598,18 +1913,27 @@ class SinglePatternFitter:
             # fit, so its spots have to be the fit's own prediction.
             spots = spots @ deformation.to(spots.dtype).T
 
-        drawn = spots.cpu().numpy().astype(np.float32)
+        fitted_spots = spots.cpu().numpy().astype(np.float64)
         measured = peaks[0, 0].array[:, :2]
-        if drawn.size and measured.size:
+        strong_residual = float("nan")
+        if fitted_spots.size and measured.size:
             nearest = np.linalg.norm(
-                drawn[:, None, :] - measured[None, :, :], axis=-1).min(axis=0)
+                fitted_spots[:, None, :] - measured[None, :, :], axis=-1).min(axis=0)
             residual = float(np.median(nearest))
             paired = nearest < (self.pair_distance or self._plan_pair_distance)
             n_matched = int(paired.sum())
             matched_residual = (float(np.median(nearest[paired])) if n_matched
                                 else float("nan"))
+            strong = strong_peaks(peaks[0, 0].array,
+                                  self.pair_distance or self._plan_pair_distance)
+            if strong.any():
+                strong_residual = float(np.median(nearest[strong]))
         else:
             residual, n_matched, matched_residual = float("nan"), 0, float("nan")
+        # Drawn on the detector as it is calibrated, so the spots land on the
+        # disks the user sees rather than where the correction moved them.
+        drawn = (fitted_spots @ np.linalg.inv(np.asarray(self.correction)).T
+                 ).astype(np.float32)
 
         return SinglePatternFit(
             quat=quantem_quats_to_orix(
@@ -1623,7 +1947,28 @@ class SinglePatternFitter:
             residual=residual,
             n_matched=n_matched,
             matched_residual=matched_residual,
+            strong_residual=strong_residual,
         )
+
+
+#: A measured peak is strong at this fraction of the brightest diffracted
+#: (not zero-beam) peak. Faint disks are real, but the simulation's
+#: intensity cutoff leaves many of them out, so they say little about a fit.
+STRONG_PEAK_FRACTION = 0.05
+
+
+def strong_peaks(array: np.ndarray, zero_radius: float) -> np.ndarray:
+    """``(N,)`` bool over an ``(N, 3)`` qx/qy/intensity array: the strong
+    diffracted peaks, the zero beam (within *zero_radius* of the origin)
+    excluded — it is never a template spot, and counting it put a 0.48 Å⁻¹
+    "residual" on a perfectly fitted row of reflections."""
+    if not len(array):
+        return np.zeros(0, dtype=bool)
+    diffracted = np.hypot(array[:, 0], array[:, 1]) > zero_radius
+    if not diffracted.any():
+        return np.zeros(len(array), dtype=bool)
+    floor = STRONG_PEAK_FRACTION * float(array[diffracted, 2].max())
+    return diffracted & (array[:, 2] >= floor)
 
 
 def _rows_to_peaks(rows, inverse_angstrom_factor: float) -> np.ndarray:

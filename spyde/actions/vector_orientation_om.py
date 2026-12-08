@@ -37,6 +37,7 @@ DEFAULTS = dict(
     in_plane_resolution=5.0,
     minimum_intensity=1e-4,
     smooth=False,
+    solve_scale=True,
     rescue_passes=3,
     smooth_orientations=False,
     grain_threshold_deg=5.0,
@@ -106,6 +107,15 @@ class VomWizard(WizardController):
         # Run no longer uses the pose fit.
         "smooth": {
             "name": "Smooth strain (TV)", "type": "bool", "default": False,
+            "tab": "Run",
+        },
+        # On by default: a detector a few percent off is the common case, and
+        # it costs the fit more than the strain map — rows of reflections
+        # slide off their templates. Solved from every phase together, so it
+        # assumes the scan's average lattice is the CIF's; a scan that is
+        # really strained throughout turns it off.
+        "solve_scale": {
+            "name": "Solve detector scale", "type": "bool", "default": True,
             "tab": "Run",
         },
         # How many times the neighbour rescue runs over the field: a position
@@ -246,6 +256,7 @@ def vom_generate_library(session, plot, payload) -> None:
             root = tree.root
             vecs = tree.diffraction_vectors
             phases = [phase_from_cif(p) for p in cif_paths]
+            names = [str(p.name) for p in phases]
             recip_r = _reciprocal_radius(root)
             # No diffsims library: the matcher samples zone axes from the
             # crystal itself and leaves the in-plane angle to an FFT, so a
@@ -296,7 +307,8 @@ def vom_generate_library(session, plot, payload) -> None:
                     angle_step_zone_axis_deg=float(resolution),
                     angle_step_in_plane_deg=float(in_plane))
                 overlay = attach_quantem_orientation_overlay(
-                    vecs, fitter, tree, on_fit=lambda fit: _emit_vom_fit(wid, fit))
+                    vecs, fitter, tree,
+                    on_fit=lambda fit: _emit_vom_fit(wid, fit, names))
             finally:
                 panel.stop_filling()
             n_orientations = sum(int(m.zone_axes.shape[0]) for m in fitter._maps)
@@ -463,7 +475,7 @@ def _build_ipf_heatmap(session, src, result, title="Orientation (IPF-Z, live)",
     )
 
 
-def _emit_vom_fit(window_id, fit) -> None:
+def _emit_vom_fit(window_id, fit, phase_names=()) -> None:
     """Stream the live single-pattern fit metrics to the wizard's Refine tab
     (Qt parity: εxx/εyy/εxy + residual + Friedel asymmetry + matched count)."""
     if fit is None:
@@ -494,6 +506,11 @@ def _emit_vom_fit(window_id, fit) -> None:
     friedel = getattr(fit, "friedel_asym", None)
     if friedel is not None:
         message["friedel"] = _number(friedel)
+    if hasattr(fit, "strong_residual"):
+        message["strong_residual"] = _number(fit.strong_residual)
+    index = getattr(fit, "phase_index", None)
+    if index is not None and 0 <= int(index) < len(phase_names):
+        message["phase"] = str(phase_names[int(index)])
     # Only the correlation matcher has these; they are the discriminability the
     # pose fit never offered.
     for name in ("correlation", "reliability"):
@@ -563,6 +580,8 @@ def vom_run(session, plot, payload) -> None:
             fit_params[key] = float(value)
     fit_params["rescue_passes"] = int(
         payload.get("rescue_passes", DEFAULTS["rescue_passes"]))
+    fit_params["solve_scale"] = bool(
+        payload.get("solve_scale", DEFAULTS["solve_scale"]))
     smooth_orientations = bool(payload.get("smooth_orientations",
                                            DEFAULTS["smooth_orientations"]))
     grain_threshold = float(payload.get("grain_threshold_deg",
@@ -603,9 +622,12 @@ def vom_run(session, plot, payload) -> None:
                 emit_status("Vector Orientation: smoothing orientations…")
                 result = smooth_orientation_field(result, threshold_deg=grain_threshold)
             tree.vector_orientation = result
+            _adopt_scale_solve(tree, wiz, result)
             _build_result_windows(session, tree.root, result, smooth=smooth,
                                   ipf_tree=ipf_tree)
             emit_status("Vector Orientation map complete")
+            _emit_scale_prompt(session, tree, wiz, result,
+                               getattr(src, "window_id", None))
         except Exception as e:
             emit_error(f"Compute Maps failed: {e}")
             log.exception("Compute Maps failed")
@@ -620,6 +642,109 @@ def vom_run(session, plot, payload) -> None:
     except Exception:
         unlock_tree(ipf_tree)    # the fit never started, so nothing will
         raise
+
+
+def _adopt_scale_solve(tree, wiz, result) -> None:
+    """Hand the detector correction Compute Maps solved to the crosshair
+    preview, so the pattern under the crosshair is fitted — and its template
+    drawn — the way the map was, and redraw it."""
+    solve = getattr(result, "scale_solve", None)
+    wiz.scale_solve = solve
+    if not hasattr(wiz.fitter, "correction"):
+        return
+    wiz.fitter.correction = (np.asarray(solve.correction, float)
+                             if solve is not None else np.eye(2))
+    if wiz.overlay is not None:
+        try:
+            from spyde.actions.vector_overlay import set_vector_orientation_params
+            set_vector_orientation_params(tree, wiz.overlay)
+        except Exception as e:
+            log.debug("redrawing the preview with the solved scale failed: %s", e)
+
+
+def _scale_source(tree):
+    """The dataset whose detector the vectors on *tree* were found on — the
+    tree to write a corrected scale to."""
+    return getattr(tree, "vectors_source", None) or tree
+
+
+def scale_prompt(tree, result) -> dict | None:
+    """What the renderer's Apply/Dismiss prompt needs, or None when the
+    solve found nothing to correct.
+
+    ``x_percent``/``y_percent`` are how far each detector axis reads long
+    (positive: every vector too long, the scale too large); ``scale_x``/
+    ``scale_y`` are the corrected per-pixel scales the dataset would get."""
+    solve = getattr(result, "scale_solve", None)
+    if solve is None or not solve.applied or not solve.passes:
+        return None
+    from spyde.drawing.plots.plot import _clean_units
+    from spyde.metadata_extract import _displayed_signal
+    source = _scale_source(tree)
+    axes = list(_displayed_signal(source).axes_manager.signal_axes)[:2]
+    x_factor, y_factor = solve.axis_factors
+    first, last = solve.passes[0], solve.passes[-1]
+    return {
+        "x_percent": 100.0 * (1.0 / x_factor - 1.0),
+        "y_percent": 100.0 * (1.0 / y_factor - 1.0),
+        "scale_x": float(axes[0].scale) * x_factor,
+        "scale_y": float(axes[1].scale) * y_factor,
+        "old_scale_x": float(axes[0].scale), "old_scale_y": float(axes[1].scale),
+        "units": _clean_units(getattr(axes[0], "units", "")),
+        "shear_percent": 100.0 * solve.shear,
+        "phases": [str(m.get("name", "")) for m in (result.phases_meta or [])],
+        "phases_agree": first.get("phases_agree"),
+        "dataset": source.root.metadata.get_item("General.title", "dataset"),
+        "correlation_before": first.get("correlation_median"),
+        "correlation_after": last.get("correlation_median"),
+        "refits": max(0, len(solve.passes) - 1),
+    }
+
+
+def _emit_scale_prompt(session, tree, wiz, result, window_id) -> None:
+    prompt = scale_prompt(tree, result)
+    message = {"type": "vom_scale", "window_id": window_id, "found": prompt is not None}
+    if prompt is not None:
+        message.update(prompt)
+    emit(message)
+
+
+def vom_apply_scale(session, plot, payload) -> None:
+    """'Apply' on the detector-scale prompt: write the corrected scale to the
+    dataset's detector axes through the axes table's own edit, so the dock's
+    Axes row shows it and every later tool reads it. The vectors already found
+    keep their calibration; Compute Maps corrects them itself."""
+    src, tree = _src_plot_tree(session, plot)
+    wiz = getattr(tree, "_vom_wizard", None) if tree is not None else None
+    result = getattr(tree, "vector_orientation", None) if tree is not None else None
+    if wiz is None or result is None or scale_prompt(tree, result) is None:
+        emit_error("Detector scale: run Compute Maps with Solve detector scale first")
+        return
+    apply_scale_to_dataset(session, _scale_source(tree), result.scale_solve)
+    title = _scale_source(tree).root.metadata.get_item("General.title", "the dataset")
+    emit({"type": "vom_scale_applied", "window_id": getattr(src, "window_id", None),
+          "ok": True})
+    emit_status(f"Detector scale applied to {title}. Find Diffraction Vectors "
+                f"again to carry it into new vectors.")
+
+
+def apply_scale_to_dataset(session, source_tree, solve) -> None:
+    """Multiply *source_tree*'s two detector axis scales by the solve's
+    per-axis factors, one ``set_axis`` edit each (which keeps the origin
+    pixel where it was and recalibrates every plot of the tree)."""
+    from spyde.metadata_extract import _displayed_signal
+    signal = _displayed_signal(source_tree)
+    plot = next((p for p in session._plots
+                 if not getattr(p, "is_navigator", False)
+                 and getattr(p, "signal_tree", None) is source_tree), None)
+    if plot is None:
+        raise RuntimeError("the dataset has no open signal window")
+    every_axis = list(signal.axes_manager._axes)
+    for axis, factor in zip(list(signal.axes_manager.signal_axes)[:2],
+                            solve.axis_factors):
+        index = next(i for i, each in enumerate(every_axis) if each is axis)
+        session._set_axis(plot, {"index": index, "field": "scale",
+                                 "value": float(axis.scale) * float(factor)})
 
 
 def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
@@ -759,6 +884,90 @@ def phase_views(result, ipf_rgb) -> list:
     return views
 
 
+def quality_views(result) -> list:
+    """``[(label, (ny, nx) float, (lo, hi))]`` — the correlation each
+    position's best template reached (0-1, comparable across positions and
+    phases) and its reliability (how far that beat the best orientation
+    well away from it). NaN where nothing fitted."""
+    fitted = fitted_positions(result)
+    out = []
+    score = np.where(fitted, np.asarray(result.coarse_score, float), np.nan)
+    out.append(("Correlation", score.astype(np.float32), (0.0, 1.0)))
+    reliability = getattr(result, "reliability", None)
+    if reliability is not None:
+        reliability = np.where(fitted, np.asarray(reliability, float), np.nan)
+        top = (float(np.nanpercentile(reliability, 99))
+               if np.isfinite(reliability).any() else 1.0)
+        out.append(("Reliability", reliability.astype(np.float32),
+                    (0.0, max(top, 1e-3))))
+    return out
+
+
+#: The legend key's swatch rows: pixels per phase, and the swatch's share of
+#: the key's width (the rest holds the label).
+_LEGEND_ROW_PX = 24
+_LEGEND_WIDTH_PX = 150
+_LEGEND_SWATCH = 0.16
+
+
+def phase_legend_key(result):
+    """``(rgba, labels)`` for a key pinned on the phase chip: one colour
+    swatch per phase and its name and share of the fitted scan, then the
+    unfit grey — so the map says which colour is which without the status
+    line that has already gone."""
+    legend = _phase_legend(result)
+    if not legend:
+        return None
+    entries = [(entry["name"] + f"  {entry['fraction']:.0%}",
+                tuple(int(entry["color"][i:i + 2], 16) for i in (1, 3, 5)))
+               for entry in legend]
+    entries.append(("no fit", _UNFIT_COLOR))
+    rows = len(entries)
+    rgba = np.zeros((rows * _LEGEND_ROW_PX, _LEGEND_WIDTH_PX, 4), np.uint8)
+    swatch = int(_LEGEND_WIDTH_PX * _LEGEND_SWATCH)
+    labels = []
+    for row, (text, color) in enumerate(entries):
+        top = row * _LEGEND_ROW_PX
+        rgba[top + 5:top + _LEGEND_ROW_PX - 5, 6:6 + swatch, :3] = color
+        rgba[top + 5:top + _LEGEND_ROW_PX - 5, 6:6 + swatch, 3] = 255
+        labels.append({"x": (swatch + 14) / _LEGEND_WIDTH_PX,
+                       "y": (row + 0.5) / rows, "text": text, "align": "left"})
+    return rgba, labels
+
+
+def strain_note(result) -> str:
+    """One line for the strain window: what the zero of the map means, and
+    why positions are blank."""
+    solve = getattr(result, "scale_solve", None)
+    blank = "blank: one row of spots"
+    if solve is not None and solve.applied:
+        return f"Scale solved: 0 = mean lattice · {blank}"
+    strain = np.asarray(result.strain, float)
+    if not np.isfinite(strain[..., :2]).any():
+        return "Blank: one row of spots, strain needs two directions"
+    median = 100.0 * float(np.nanmedian(strain[..., :2]))
+    if abs(median) >= 100.0 * 0.005:
+        return f"Median {median:+.1f} %: check detector scale · {blank}"
+    return f"Median {median:+.1f} % · {blank}"
+
+
+def _pin_note(tree, text: str) -> None:
+    """Pin *text* as a one-line key across the top of *tree*'s map."""
+    signal_plot = next(iter(getattr(tree, "signal_plots", []) or []), None)
+    p2d = getattr(signal_plot, "_plot2d", signal_plot)
+    add_key = getattr(p2d, "add_key", None)
+    if add_key is None:
+        return
+    try:
+        from spyde.actions.ipf_view import IPF_KEY_BG, IPF_KEY_BORDER
+        add_key(np.zeros((12, 400, 4), np.uint8), corner="top-left", size=0.9,
+                hover_only=False, name="strain_note", bgcolor=IPF_KEY_BG,
+                border=IPF_KEY_BORDER,
+                labels=[{"x": 0.01, "y": 0.5, "text": text, "align": "left"}])
+    except Exception as e:
+        log.debug("pinning the strain note failed: %s", e)
+
+
 def _phase_legend(result) -> list[dict]:
     """``[{name, color, fraction}]`` — what each phase colour means and how much
     of the scan it claims, for the status line and the window's provenance."""
@@ -783,17 +992,29 @@ def _add_phase_chips(tree, src, result, ipf_rgb) -> None:
     from spyde.actions.commit import navigation_extent
     from spyde.actions.views import emit_view_figure, register_views
 
-    views = phase_views(result, ipf_rgb)
-    if not views:
-        return
     signal_plot = next(iter(getattr(tree, "signal_plots", []) or []), None)
     window_id = getattr(signal_plot, "window_id", None)
     if window_id is None:
         return
     axes = navigation_extent(src, np.asarray(ipf_rgb).shape[:2])
-    register_views(window_id, views, append=True, axes=axes)
-    for label, image in views:
-        emit_view_figure(window_id, image, label, kind="2d", axes=axes)
+    views = phase_views(result, ipf_rgb)
+    if views:
+        register_views(window_id, views, append=True, axes=axes)
+        legend = phase_legend_key(result)
+        for label, image in views:
+            emit_view_figure(window_id, image, label, kind="2d", axes=axes,
+                             key=legend if label == "Phase" else None,
+                             key_hover_only=False)
+    # How well each position fitted, beside where and what: a phase map is
+    # only as good as the correlation under it, and an interface or an
+    # amorphous patch shows here first.
+    quality = quality_views(result)
+    register_views(window_id, [(label, image) for label, image, _ in quality],
+                   append=True, axes=axes,
+                   value_labels={label: label.lower() for label, _, _ in quality})
+    for label, image, levels in quality:
+        emit_view_figure(window_id, image, label, kind="2d", cmap="viridis",
+                         levels=levels, axes=axes, value_label=label.lower())
 
 
 def _build_result_windows(session, src, result, *, smooth=False,
@@ -828,7 +1049,7 @@ def _build_strain_window(session, src, result, *, smooth=False) -> None:
     # The fit is fractional; the maps read in percent, like the Strain window.
     maps = {c: strain[..., i] * STRAIN_DISPLAY_SCALE[c]
             for i, c in enumerate(components)}
-    commit_result_tree(
+    tree = commit_result_tree(
         session, title=f"{base} — Strain",
         primary=maps["exx"], primary_label=STRAIN_TITLES["exx"],
         views=[(STRAIN_TITLES[c], maps[c]) for c in components[1:]],
@@ -837,3 +1058,4 @@ def _build_strain_window(session, src, result, *, smooth=False) -> None:
         provenance={"action": "Vector Orientation Mapping",
                     "source_title": base, "params": {"smooth": bool(smooth)}},
     )
+    _pin_note(tree, strain_note(result))
