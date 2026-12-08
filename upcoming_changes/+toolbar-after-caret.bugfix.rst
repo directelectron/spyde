@@ -1,0 +1,1 @@
+A window's toolbar no longer stays hidden after a caret closes under the cursor (for example closing the Fit caret with its component palette open); it now comes back as soon as the pointer is over the window.

@@ -95,7 +95,7 @@ interface Props {
   /** Reveal-on-hover: true when the cursor is over the owning window. */
   visible?: boolean
   onHoverShow?: () => void
-  onHoverHide?: () => void
+  onHoverHide?: (event: React.MouseEvent) => void
   /** Live rect of the owning window in MDI-area coords (drives caret placement). */
   winRect?: { x: number; y: number; w: number; h: number }
   /** Current MDI-area size — carets must stay inside it (the area clips). */

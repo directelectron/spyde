@@ -198,7 +198,15 @@ export function SubWindow({
     if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = null }
     setTbVisible(true)
   }, [])
-  const hideToolbar = useCallback(() => {
+  const hideToolbar = useCallback((event?: React.MouseEvent) => {
+    // The bar is inside the window's DOM, so leaving the bar INTO the window
+    // is not leaving the window, and the window gets no mouseenter to bring
+    // the bar back. A caret closing under the cursor does exactly that: the
+    // bar hid while the pointer sat on the window, and stayed hidden.
+    const into = event?.relatedTarget
+    const windowRoot = (event?.currentTarget as HTMLElement | undefined)
+      ?.closest('[data-testid="subwindow"]')
+    if (into instanceof Node && windowRoot?.contains(into)) return
     if (hideTimer.current) clearTimeout(hideTimer.current)
     hideTimer.current = setTimeout(() => setTbVisible(false), 350)
   }, [])
