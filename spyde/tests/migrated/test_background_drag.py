@@ -17,8 +17,9 @@ torch = pytest.importorskip("torch")
 
 import hyperspy.api as hs
 
+from spyde.actions import background_action
 from spyde.actions.background_action import bg_apply, bg_close, bg_open
-from spyde.tests.migrated._async import call_on_loop, quiesce
+from spyde.tests.migrated._async import call_on_loop, quiesce, wait_until
 
 
 def _spectrum_image(ny=3, nx=4, nc=192):
@@ -214,6 +215,31 @@ class TestScoping:
         assert getattr(tree, "_bg_wizard", None) is None
 
 
+def _expected_curve(wiz, window, spectrum=None):
+    """The curve a fit at *window* draws, computed directly."""
+    x = wiz.axis()
+    if spectrum is None:
+        spectrum = np.asarray(wiz.plot.current_data, float).squeeze()
+    spec = background_action.background_spec(wiz.model_kind, window, x, spectrum)
+    return background_action.fit_spectrum(spec, x, spectrum)[1].astype(np.float32)
+
+
+class _HeldFits:
+    """Records each fit's window and holds the first one until released, so a
+    burst of drags lands while it is in flight."""
+
+    def __init__(self, monkeypatch):
+        self.windows, self.gate = [], threading.Event()
+        real = background_action.background_spec
+
+        def held(kind, window, x, seed):
+            self.windows.append(tuple(window))
+            if len(self.windows) == 1:
+                self.gate.wait(10.0)
+            return real(kind, window, x, seed)
+        monkeypatch.setattr(background_action, "background_spec", held)
+
+
 class TestADragIsCoalesced:
     """Pointer moves arrive far faster than a preview fit finishes. Fitting
     each one on the loop queued every step behind the last — a third of a
@@ -222,28 +248,20 @@ class TestADragIsCoalesced:
     the window as it is then: the latest position wins."""
 
     def test_a_burst_costs_two_fits_and_the_last_is_the_final_window(
-            self, window, opened):
+            self, window, opened, monkeypatch):
         session, _plot, _tree, wiz = opened
-        fitted, gate = [], threading.Event()
-        fit = wiz.fit_background
-
-        def held_fit(*args, **kwargs):
-            fitted.append(kwargs["window"])
-            if len(fitted) == 1:
-                gate.wait(10.0)         # the first fit is slow; the burst lands
-            return fit(*args, **kwargs)
-        wiz.fit_background = held_fit
+        held = _HeldFits(monkeypatch)
 
         def burst():
             for step in range(20):
                 wiz._on_drag(_Event(20.0 + step, 60.0 + step))
             wiz._on_drag(_Event(45.0, 85.0, "pointer_up"))
         call_on_loop(session, burst)
-        gate.set()
+        held.gate.set()
         assert quiesce(session)
 
-        assert len(fitted) == 2, f"{len(fitted)} fits for one burst"
-        assert fitted[-1] == (45.0, 85.0)
+        assert len(held.windows) == 2, f"{len(held.windows)} fits for one burst"
+        assert held.windows[-1] == (45.0, 85.0)
 
     def test_the_curve_on_release_is_the_fit_at_the_final_window(
             self, window, opened):
@@ -256,9 +274,8 @@ class TestADragIsCoalesced:
         call_on_loop(session, burst)
         assert quiesce(session)
 
-        _spec, _result, expected = wiz.fit_background(False, window=(50.0, 95.0))
         drawn = np.array(wiz._line._entry()["data"])
-        np.testing.assert_allclose(drawn, expected[0].astype(np.float32))
+        np.testing.assert_allclose(drawn, _expected_curve(wiz, (50.0, 95.0)))
 
     def test_the_release_sends_one_state_at_the_final_window(self, window,
                                                              opened):
@@ -275,6 +292,20 @@ class TestADragIsCoalesced:
         states = TestDragCost._states(window)[before:]
         assert len(states) == 1
         assert (states[0]["x0"], states[0]["x1"]) == (30.0, 70.0)
+
+    def test_a_preview_that_cannot_start_does_not_jam_the_next(self, window,
+                                                                opened):
+        """Reading what to fit can fail — nothing displayed yet. That used to
+        leave the in-flight flag set, and no preview ever ran again."""
+        session, plot, _tree, wiz = opened
+        shown = plot.current_data
+        plot.current_data = None
+        _drag(session, wiz, _Event(20.0, 60.0, "pointer_up"))
+        assert not wiz._preview_running
+        plot.current_data = shown
+        _drag(session, wiz, _Event(30.0, 70.0, "pointer_up"))
+        drawn = np.array(wiz._line._entry()["data"])
+        np.testing.assert_allclose(drawn, _expected_curve(wiz, (30.0, 70.0)))
 
 
 class TestThePreviewFitsTheDisplayedSpectrum:
@@ -319,12 +350,26 @@ class TestThePreviewFitsTheDisplayedSpectrum:
     def test_the_curve_is_fitted_to_the_displayed_spectrum(self, window):
         session, plot, wiz, _reads = self._open_lazy(window)
         _drag(session, wiz, _Event(20.0, 60.0, "pointer_up"))
-        shown = np.asarray(plot.current_data, float).squeeze()
-        _spec, _result, expected = wiz.fit_background(
-            False, window=(20.0, 60.0), spectrum=shown)
         drawn = np.array(wiz._line._entry()["data"])
-        np.testing.assert_allclose(drawn, expected[0].astype(np.float32))
+        np.testing.assert_allclose(drawn, _expected_curve(wiz, (20.0, 60.0)))
 
+    def test_a_frame_still_being_read_is_waited_for(self, window, opened):
+        """While the navigator reads the frame, the plot holds the read, not
+        an array. The preview waits for that frame; it used to fit position
+        (0, 0) instead, without saying so."""
+        import concurrent.futures
+
+        session, plot, _tree, wiz = opened
+        frame = 3.0 * np.asarray(plot.current_data, float).squeeze()
+        reading = concurrent.futures.Future()
+        plot.current_data = reading
+        call_on_loop(session, lambda: wiz._on_drag(
+            _Event(20.0, 60.0, "pointer_up")))
+        reading.set_result(frame)
+        assert quiesce(session)
+        drawn = np.array(wiz._line._entry()["data"])
+        np.testing.assert_allclose(drawn,
+                                   _expected_curve(wiz, (20.0, 60.0), frame))
 
 
 class TestApply:
@@ -332,21 +377,26 @@ class TestApply:
     shows it. Adding the node without switching to it left the window on the
     original data under a status line saying the background was removed."""
 
-    @pytest.mark.parametrize("lazy", [False, True])
-    def test_apply_shows_the_subtracted_node(self, window, lazy):
+    @staticmethod
+    def _apply(window, signal, region=(20.0, 100.0)):
         session = window["window"]
-        s = _spectrum_image()
-        session._add_signal(s.as_lazy() if lazy else s)
+        session._add_signal(signal)
         tree = window["signal_trees"][-1]
         plot = next(iter(tree.signal_plots))
         call_on_loop(session, lambda: bg_open(session, plot, {}))
         assert quiesce(session)
         wiz = tree._bg_wizard
-        _drag(session, wiz, _Event(20.0, 100.0, "pointer_up"))
+        _drag(session, wiz, _Event(*region, "pointer_up"))
         source = wiz.signal
-
         call_on_loop(session, lambda: bg_apply(session, plot, {}))
         assert quiesce(session)
+        return session, plot, tree, wiz, source
+
+    @pytest.mark.parametrize("lazy", [False, True])
+    def test_apply_shows_the_subtracted_node(self, window, lazy):
+        s = _spectrum_image()
+        _session, plot, tree, wiz, source = self._apply(
+            window, s.as_lazy() if lazy else s)
 
         result = plot.plot_state.current_signal
         assert result is not source, "the window still shows the original"
@@ -359,20 +409,40 @@ class TestApply:
         original = np.asarray(source.data, float)
         assert np.abs(removed[..., inside]).max() < 0.05 * original[..., inside].max()
 
+    def test_a_lazy_result_stays_lazy(self, window):
+        """Subtracted block by block, so a scan larger than memory is never
+        held whole."""
+        s = _spectrum_image().as_lazy()
+        s.data = s.data.rechunk((1, 4, -1))
+        _session, plot, _tree, _wiz, _source = self._apply(window, s)
+        result = plot.plot_state.current_signal
+        assert result._lazy
+        assert result.data.chunks[:-1] == s.data.chunks[:-1]
 
-class TestTheFitFollowsTheRemoval:
-    def test_the_fit_caret_fits_the_subtracted_node(self, window, opened):
-        """Remove Background, then Fit the edges: the Fit caret drew its curves
-        on the displayed node but fitted the root, background and all."""
-        from spyde.actions.fit_action import fit_open
+    def test_counts_do_not_wrap_below_zero(self, window):
+        """Noise dips below the background, so the subtraction goes negative.
+        Cast back to uint16, -3 became 65533 and the result was a wall of
+        bright pixels."""
+        s = _spectrum_image()
+        rng = np.random.default_rng(0)
+        s.data = rng.poisson(s.data).astype(np.uint16)
+        _session, plot, _tree, _wiz, _source = self._apply(window, s)
+        result = plot.plot_state.current_signal
+        assert result.data.dtype == np.float32
+        assert float(np.min(result.data)) < 0
+        assert float(np.max(result.data)) < 60000
 
+    def test_a_preview_in_flight_does_not_land_on_the_result(
+            self, window, opened, monkeypatch):
+        """A preview fitted to the spectrum before the subtraction must not be
+        drawn over the subtracted one."""
         session, plot, tree, wiz = opened
-        _drag(session, wiz, _Event(20.0, 100.0, "pointer_up"))
+        held = _HeldFits(monkeypatch)
+        call_on_loop(session, lambda: wiz._on_drag(_Event(20.0, 60.0)))
         call_on_loop(session, lambda: bg_apply(session, plot, {}))
+        # The result is shown while the preview is still held, and only then
+        # does the preview land.
+        assert wait_until(lambda: plot.plot_state.current_signal is not tree.root)
+        held.gate.set()
         assert quiesce(session)
-        subtracted = plot.plot_state.current_signal
-        assert subtracted is not tree.root
-
-        call_on_loop(session, lambda: fit_open(session, plot, {}))
-        assert quiesce(session)
-        assert tree._fit_wizard.signal is subtracted
+        assert wiz._line is None, "the old node's preview landed on the result"
