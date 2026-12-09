@@ -1,0 +1,1 @@
+EELS, EDS and other spectra gained Crop, to cut a dragged or typed energy range (and the scan) into a new dataset, and Rebin Spectrum, to sum the energy axis, the scan or both by whole factors, dropping the last few channels when the factor does not divide the spectrum.

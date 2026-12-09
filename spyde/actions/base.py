@@ -260,6 +260,92 @@ class Rebin2DAction(TransformAction):
         return new
 
 
+class RebinSpectrumAction(Rebin2DAction):
+    """Rebin a spectrum (EELS, EDS, any 1-D signal) along its energy axis,
+    the scan, or both. Counts in a bin are summed, as for the detector.
+
+    A spectrum the factor does not divide loses its last few channels rather
+    than being refused: they sit at the far end of the axis, and a spectrum
+    length is rarely chosen with binning in mind. The scan is not trimmed — a
+    dropped row of scan points changes the map — so a factor that does not
+    divide it is refused, as for a 2-D dataset. Binning only the energy axis
+    adds a node to this tree; binning the scan opens a new dataset (see
+    :func:`_open_scan_binned`).
+    """
+
+    name = "Rebin Spectrum"
+    method = None
+    node_name = "Binned"
+    parameters = {
+        "scan_x": {"default": 1},
+        "scan_y": {"default": 1},
+        "energy": {"default": 2},
+    }
+
+    def build_kwargs(self, signal, energy=2, scan_x=1, scan_y=1, **_):
+        """``{"scale", "dtype", "length"}``: ``length`` is the number of
+        channels kept, or ``None`` when the factor divides the axis."""
+        manager = signal.axes_manager
+        if manager.signal_dimension != 1:
+            raise RuntimeError("Current signal is not a spectrum, cannot rebin it.")
+        navigation = int(manager.navigation_dimension)
+        scan = [1] * navigation
+        if navigation >= 1:
+            scan[0] = max(1, int(scan_x))
+        if navigation >= 2:
+            scan[1] = max(1, int(scan_y))
+        for index, (axis, factor) in enumerate(zip(manager.navigation_axes, scan)):
+            if factor > 1 and int(axis.size) % factor:
+                raise RuntimeError(
+                    f"scan {_axis_label(axis, index)} is {int(axis.size)} px, which "
+                    f"{factor} does not divide — crop it to a multiple of {factor} first")
+        energy = max(1, int(energy))
+        size = int(manager.signal_axes[0].size)
+        if energy > size:
+            raise RuntimeError(f"the spectrum has {size} channels, fewer than {energy}")
+        length = size - size % energy
+        factors = scan + [energy]
+        return {"scale": factors, "dtype": _rebin_dtype(signal.data.dtype, factors),
+                "length": None if length == size else length}
+
+    def run(self, **params):
+        source = self.signal
+        kwargs = self.build_kwargs(source, **self._resolved_params(params))
+        navigation = int(source.axes_manager.navigation_dimension)
+        if any(factor > 1 for factor in kwargs["scale"][:navigation]):
+            new = _open_scan_binned(self.session, self.signal_tree, source, kwargs)
+        else:
+            new = self.signal_tree.add_transformation(
+                parent_signal=source, function=rebin_spectrum,
+                node_name=self.node_name, local=self.is_local_per_frame, **kwargs)
+            if new is not None:
+                from spyde.actions.lifecycle import show_tree_node
+                show_tree_node(self.plot, self.signal_tree, new)
+        if new is not None:
+            _emit_spectrum_binned(source, kwargs)
+        return new
+
+
+def rebin_spectrum(signal, scale, dtype=None, length=None):
+    """*signal* summed in bins of *scale* (display order, as hyperspy's
+    ``rebin`` takes it), keeping only the first *length* channels of the
+    spectrum when given. Lazy in, lazy out."""
+    kept = signal if length is None else signal.isig[:int(length)]
+    return kept.rebin(scale=list(scale), dtype=dtype)
+
+
+def _emit_spectrum_binned(source, kwargs) -> None:
+    from de_shell.ipc import emit_status
+
+    size = int(source.axes_manager.signal_axes[0].size)
+    factor = int(kwargs["scale"][-1])
+    kept = kwargs["length"] or size
+    text = f"Rebinned {size} → {kept // factor} channels, counts summed"
+    if kept < size:
+        text += f"; the last {size - kept} dropped so {factor} divides the spectrum"
+    emit_status(text)
+
+
 def _open_scan_binned(session, tree, source, kwargs):
     """A scan binned opens as its own dataset, as a crop does: its grid is not
     the source navigator's. Nothing is recomputed — its frames are the
@@ -272,10 +358,12 @@ def _open_scan_binned(session, tree, source, kwargs):
 
     factors = [int(factor) for factor in kwargs["scale"]]
     navigation = int(source.axes_manager.navigation_dimension)
-    binned = source.rebin(scale=factors, dtype=kwargs.get("dtype"))
+    length = kwargs.get("length")
+    binned = rebin_spectrum(source, factors, dtype=kwargs.get("dtype"), length=length)
     # factors are display order; the link and the arrays are data order.
     navigation_factor = factors[:navigation][::-1]
     attach_source_view(binned, source, navigation_factor=navigation_factor,
+                       signal_slices=None if length is None else (slice(0, length),),
                        signal_factor=factors[navigation:][::-1])
     _record_binning(binned, source)
     navigator = None
