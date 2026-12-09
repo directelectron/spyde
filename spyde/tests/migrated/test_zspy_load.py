@@ -8,8 +8,13 @@ helpers now treat a .zspy/.zarr directory as a present dataset.
 """
 from __future__ import annotations
 
+import os
+import zipfile
+from pathlib import Path
+
 import numpy as np
 import hyperspy.api as hs
+import zarr
 
 from spyde.backend.session import (
     Session, _is_supported_dataset_path, _dataset_size_bytes, _path_ext,
@@ -17,13 +22,38 @@ from spyde.backend.session import (
 )
 
 
-def _write_zspy_4d(tmp_path, name="scan", nav=(4, 5), sig=(8, 8)):
+def _write_zspy_4d(tmp_path, name="scan", nav=(4, 5), sig=(8, 8), zipped=False):
+    """A 4-D .zspy: a folder, or with ``zipped`` one zip file holding the
+    store, the form a data repository serves."""
     ny, nx = nav[1], nav[0]
     s = hs.signals.Signal2D(np.zeros((ny, nx, sig[1], sig[0]), dtype=np.float32))
     s.set_signal_type("electron_diffraction")
     p = tmp_path / f"{name}.zspy"
-    s.save(str(p))
+    if zipped:
+        store = zarr.storage.ZipStore(str(p), mode="w")
+        s.save(store)
+        store.close()
+    else:
+        s.save(str(p))
     return str(p)
+
+
+def _zip_from_outside(folder, path):
+    """Zip the store *folder* the way Windows' "Compressed folder" does: from
+    outside it, so every entry carries the folder's name as a prefix."""
+    prefix = os.path.basename(folder)
+    with zipfile.ZipFile(path, "w") as archive:
+        for root, _dirs, files in os.walk(folder):
+            for file in files:
+                full = os.path.join(root, file)
+                inside = os.path.relpath(full, folder).replace(os.sep, "/")
+                archive.write(full, f"{prefix}/{inside}")
+    return str(path)
+
+
+def _error_texts(messages):
+    return [str(m.get("text", "")) for m in messages
+            if isinstance(m, dict) and m.get("type") == "error"]
 
 
 class TestZspyPathHelpers:
@@ -32,13 +62,35 @@ class TestZspyPathHelpers:
 
     def test_zspy_dir_is_supported_dataset(self, tmp_path):
         p = _write_zspy_4d(tmp_path)
-        import os
         assert os.path.isdir(p) and not os.path.isfile(p)   # it's a folder
         assert _path_ext(p) == ".zspy"
         assert _is_supported_dataset_path(p) is True        # the fix
 
     def test_missing_zspy_dir_is_not_supported(self, tmp_path):
         assert _is_supported_dataset_path(str(tmp_path / "nope.zspy")) is False
+
+    def test_a_zipped_zspy_is_a_dataset(self, tmp_path):
+        """A .zspy that is one zip file — how a data repository serves a Zarr
+        store — is a dataset too; it used to be reported "Folder not found"."""
+        p = _write_zspy_4d(tmp_path, name="zipped", zipped=True)
+        assert os.path.isfile(p)
+        assert _is_supported_dataset_path(p) is True
+
+    def test_a_zip_with_the_store_one_folder_down_is_a_dataset(self, tmp_path):
+        folder = _write_zspy_4d(tmp_path, name="inside")
+        p = _zip_from_outside(folder, tmp_path / "outside.zspy")
+        assert _is_supported_dataset_path(p) is True
+
+    def test_a_zip_with_no_store_is_not(self, tmp_path):
+        p = tmp_path / "photos.zspy"
+        with zipfile.ZipFile(p, "w") as archive:
+            archive.writestr("a/b/readme.txt", "no store here")
+        assert _is_supported_dataset_path(str(p)) is False
+
+    def test_a_file_named_zspy_that_is_not_a_zip_is_not(self, tmp_path):
+        p = tmp_path / "junk.zspy"
+        p.write_bytes(b"not a store")
+        assert _is_supported_dataset_path(str(p)) is False
 
     def test_regular_file_still_works(self, tmp_path):
         f = tmp_path / "a.hspy"
@@ -63,6 +115,43 @@ class TestZspyOpen:
         assert len(session.signal_trees) == 1
         root = session.signal_trees[0].root
         assert tuple(root.axes_manager.navigation_shape) == (4, 5)
+
+    def test_open_zipped_zspy_loads(self, window, tmp_path):
+        session = window["window"]
+        p = _write_zspy_4d(tmp_path, name="zipped", nav=(4, 5), zipped=True)
+        session._load_file_thread(p)
+        assert len(session.signal_trees) == 1
+        root = session.signal_trees[0].root
+        assert tuple(root.axes_manager.navigation_shape) == (4, 5)
+
+    def test_a_zip_with_the_store_one_folder_down_opens_at_that_folder(
+            self, window, tmp_path):
+        """Windows' "Compressed folder" and "download all" archives keep the
+        store's folder as a prefix; the store is opened under it."""
+        session = window["window"]
+        folder = _write_zspy_4d(tmp_path, name="inside", nav=(4, 5))
+        p = _zip_from_outside(folder, tmp_path / "outside.zspy")
+        session._load_file_thread(p)
+        assert _error_texts(window["messages"]) == []
+        assert len(session.signal_trees) == 1
+        root = session.signal_trees[0].root
+        assert tuple(root.axes_manager.navigation_shape) == (4, 5)
+
+    def test_a_file_named_zspy_that_is_not_a_store_says_what_it_is(
+            self, window, tmp_path):
+        session = window["window"]
+        junk = tmp_path / "junk.zspy"
+        junk.write_bytes(b"not a store")
+        empty = tmp_path / "photos.zspy"
+        with zipfile.ZipFile(empty, "w") as archive:
+            archive.writestr("a/b/readme.txt", "no store here")
+        session.open_file(str(junk))
+        session.open_file(str(empty))
+        errors = _error_texts(window["messages"])
+        assert any("neither a folder nor a zip file" in e for e in errors), errors
+        assert any("holds no .zspy store" in e and "Unzip it" in e
+                   for e in errors), errors
+        assert not any("Folder not found" in e for e in errors), errors
 
     def test_zspy_is_self_describing(self):
         assert Session._is_self_describing("x.zspy")
@@ -200,3 +289,24 @@ class TestZspySaveDefault:
             and "active" in str(m.get("text", "")).lower()
             for m in msgs
         )
+
+
+class TestSavingOverAZippedZspy:
+    """A zipped .zspy opens, so Save offers its name back; the writer makes a
+    folder and failed on the existing file with "path exists but is not a
+    directory". The save is refused before it starts, with what to do."""
+
+    def test_the_save_is_refused_and_the_zip_is_untouched(self, stem_4d_dataset,
+                                                          tmp_path):
+        session = stem_4d_dataset["window"]
+        p = _write_zspy_4d(tmp_path, name="zipped", zipped=True)
+        before = Path(p).read_bytes()
+        plot = next(plot for plot in session._plots
+                    if not getattr(plot, "is_navigator", False)
+                    and getattr(getattr(plot, "plot_state", None),
+                                "current_signal", None) is not None)
+        session._save_signal(p, plot)
+        errors = _error_texts(stem_4d_dataset["messages"])
+        assert any("zipped .zspy is read-only" in e and "new name" in e
+                   for e in errors), errors
+        assert Path(p).read_bytes() == before
