@@ -1288,11 +1288,12 @@ Nb2 1.0 0.5 0.5 0.5 Nb
 """
 
 
-def _overlap_scan(kind, tmp_path=None, ny=2, nx=4, angle=30.0):
+def _overlap_scan(kind, tmp_path=None, ny=2, nx=4, angle=30.0, noise_spots=6):
     """Silver down [001] and [011] at random in-plane angles, with a second
     crystal at 60 % of the intensity: silver rotated *angle* about the beam
-    (``"same"``), a bcc crystal down another zone (``"two-phase"``), or six
-    weak spots at random (``"noise"``). Returns ``(vectors, phases)``."""
+    (``"same"``), a bcc crystal down another zone (``"two-phase"``),
+    *noise_spots* weak spots at random (``"noise"``), or nothing
+    (``"single"``). Returns ``(vectors, phases)``."""
     import torch
     from orix.crystal_map import Phase
     from scipy.spatial.transform import Rotation
@@ -1341,9 +1342,10 @@ def _overlap_scan(kind, tmp_path=None, ny=2, nx=4, angle=30.0):
             found.append(spots(crystals[1], Rotation.from_euler(
                 "z", rng.uniform(0, 360), degrees=True) * align2, 0.6))
         elif kind == "noise":
-            radius, azimuth = rng.uniform(0.3, 1.1, 6), rng.uniform(0, 2 * np.pi, 6)
+            radius = rng.uniform(0.3, 1.1, noise_spots)
+            azimuth = rng.uniform(0, 2 * np.pi, noise_spots)
             found.append(np.column_stack([radius * np.cos(azimuth), radius * np.sin(azimuth),
-                                          np.full(6, 0.05)]))
+                                          np.full(noise_spots, 0.05)]))
         rows.append([ix, iy, 0.0, 0.0, -1.0, 10.0])
         for kx, ky, value in np.vstack(found):
             rows.append([ix, iy, kx, ky, -1.0, value])
@@ -1358,12 +1360,32 @@ def _overlap_scan(kind, tmp_path=None, ny=2, nx=4, angle=30.0):
 
 
 def _fit_two(vectors, phases, second_crystal=True):
+    from spyde.actions import vector_second_crystal
     from spyde.actions.vector_orientation_quantem import (
         compute_vector_orientation_quantem,
     )
     return compute_vector_orientation_quantem(
         vectors, phases, energy_ev=200e3, k_max=1.2, angle_step_zone_axis_deg=3.0,
-        device="cpu", params={"solve_distortion": False, "second_crystal": second_crystal})
+        device="cpu", params={"solve_distortion": False, "rescue_passes": 0},
+        after_fit=vector_second_crystal.after_fit if second_crystal else None)
+
+
+def _crosshair(vectors, phases, second_crystal=True):
+    from spyde.actions.vector_orientation_quantem import (
+        PeaksAdapter,
+        SinglePatternFitter,
+        phase_to_crystal,
+    )
+    from spyde.signals.orientation_map import phase_to_dict
+    return SinglePatternFitter(
+        [phase_to_crystal(p) for p in phases], PeaksAdapter(vectors),
+        energy_ev=200e3, k_max=1.2, angle_step_zone_axis_deg=3.0,
+        second_crystal=second_crystal, phases_meta=[phase_to_dict(p) for p in phases])
+
+
+def _crosshair_fit(fitter, rows):
+    from spyde.actions.vector_second_crystal import fit_with_second
+    return fit_with_second(fitter, rows) if fitter.second_crystal else fitter.fit(rows)
 
 
 class TestTheSecondCrystal:
@@ -1379,13 +1401,115 @@ class TestTheSecondCrystal:
         assert np.asarray(second.misorientation_deg) == pytest.approx(30.0, abs=1.0)
         assert ((second.fraction > 0.2) & (second.fraction < 0.5)).all()
 
-    def test_a_second_phase_is_found(self, tmp_path):
+    def test_a_second_phase_is_found_with_no_angle_to_the_first(self, tmp_path):
+        """An angle between two different lattices means nothing."""
         vectors, phases = _overlap_scan("two-phase", tmp_path)
         result = _fit_two(vectors, phases)
         assert (np.asarray(result.phase_idx) == 0).all()
         second = result.second_crystal
         assert second.accepted.all()
         assert (second.phase_idx == 1).all()
+        assert np.isnan(second.misorientation_deg).all()
+        assert not second.twin.any()
+
+    def test_noise_is_rejected_by_the_chance_baseline(self, monkeypatch):
+        """Thirty random spots: some orientation always explains a few. Only
+        the baseline — the same spots at random azimuths — rejects them."""
+        import spyde.actions.vector_second_crystal as module
+        vectors, phases = _overlap_scan("noise", noise_spots=30)
+        assert not _fit_two(vectors, phases).second_crystal.accepted.any()
+        monkeypatch.setattr(module, "NULL_MARGIN", -1.0)
+        assert _fit_two(vectors, phases).second_crystal.accepted.any(), \
+            "the scan no longer tests the baseline"
+
+    def test_the_first_crystal_again_is_not_a_second(self, monkeypatch):
+        """3° from the first, the same phase: the first again, as far as a
+        second crystal goes."""
+        import spyde.actions.vector_second_crystal as module
+        vectors, phases = _overlap_scan("same", angle=3.0)
+        second = _fit_two(vectors, phases).second_crystal
+        assert second.candidates.all() and not second.accepted.any()
+        monkeypatch.setattr(module, "SAME_CRYSTAL_DEG", -1.0)
+        assert _fit_two(vectors, phases).second_crystal.accepted.all(), \
+            "the scan no longer tests the rule"
+
+    def test_the_spot_count_is_read_when_it_runs(self, monkeypatch):
+        import spyde.actions.vector_second_crystal as module
+        monkeypatch.setattr(module, "MIN_SPOTS", 1000)
+        vectors, phases = _overlap_scan("same")
+        assert not _fit_two(vectors, phases).second_crystal.candidates.any()
+
+    def test_the_first_crystal_is_refitted_without_the_seconds_spots(self):
+        """Where a second crystal is kept, the first is the fit to its own
+        spots alone: here the second pulls one position's fit 0.2° off."""
+        from spyde.actions.vector_second_crystal import misorientation_deg, point_group
+        group = point_group({"point_group": "m-3m"})
+        alone = _fit_two(*_overlap_scan("single"), second_crystal=False).quats.reshape(-1, 4)
+        vectors, phases = _overlap_scan("same", angle=8.0)
+        on = _fit_two(vectors, phases)
+        off = _fit_two(vectors, phases, second_crystal=False)
+        assert on.second_crystal.accepted.all()
+        assert misorientation_deg(off.quats.reshape(-1, 4), alone, group).max() > 0.15, \
+            "the second crystal no longer pulls the first"
+        assert misorientation_deg(on.quats.reshape(-1, 4), alone, group).max() < 0.1
+        # Its quality maps are the fit to every spot's.
+        np.testing.assert_array_equal(on.coarse_score, off.coarse_score)
+        np.testing.assert_array_equal(on.n_matched, off.n_matched)
+
+    def test_a_sigma3_twin_and_nothing_else(self):
+        """60° about <111> of a cubic crystal, in any of its equivalents; not
+        60° about <110>, and nothing in a crystal that is not cubic."""
+        from orix.quaternion import Orientation, Rotation
+
+        from spyde.actions.vector_second_crystal import (
+            is_twin,
+            misorientation_deg,
+            point_group,
+        )
+        cubic = point_group({"point_group": "m-3m"})
+        first = Orientation.random(50).data
+
+        def turned(axis, angle=60.0):
+            step = Rotation.from_axes_angles(axis, angle, degrees=True)
+            return (step * Rotation(first)).data
+
+        assert is_twin(first, turned([1, 1, 1]), cubic).all()
+        assert is_twin(first, turned([1, -1, 1]), cubic).all()
+        assert misorientation_deg(first, turned([1, 1, 1]), cubic) == pytest.approx(60.0, abs=1e-6)
+        assert not is_twin(first, turned([1, 1, 0]), cubic).any()
+        assert not is_twin(first, turned([1, 1, 1], 45.0), cubic).any()
+        hexagonal = point_group({"point_group": "6/mmm"})
+        assert not is_twin(first, turned([1, 1, 1]), hexagonal).any()
+
+    def test_smoothing_keeps_it_and_measures_it_again(self):
+        """Both on: the smoothed result keeps the distortion solve and the
+        second crystal, whose angle is to the first crystal as smoothed."""
+        import dataclasses
+
+        from orix.quaternion import Rotation
+
+        from spyde.actions import vector_second_crystal
+        from spyde.actions.orientation_smooth import smooth_orientation_field
+        from spyde.actions.vector_orientation_quantem import (
+            compute_vector_orientation_quantem,
+        )
+        vectors, phases = _overlap_scan("same")
+        result = compute_vector_orientation_quantem(
+            vectors, phases, energy_ev=200e3, k_max=1.2, angle_step_zone_axis_deg=3.0,
+            device="cpu", params={"solve_distortion": True, "rescue_passes": 0},
+            after_fit=vector_second_crystal.after_fit)
+        assert result.distortion_solve is not None and result.second_crystal is not None
+        # The first crystal turned 2° about the beam everywhere, as a
+        # smoothing might: the second's angle to it is no longer 30°.
+        turn = Rotation.from_axes_angles([0, 0, 1], 2.0, degrees=True)
+        turned = (Rotation(result.quats.reshape(-1, 4)) * turn).data
+        result = dataclasses.replace(result, quats=turned.reshape(result.quats.shape)
+                                     .astype(np.float32))
+        smoothed = smooth_orientation_field(result)
+        assert smoothed.distortion_solve is result.distortion_solve
+        second = smoothed.second_crystal
+        assert second.accepted.all()
+        assert np.abs(np.asarray(second.misorientation_deg) - 30.0) == pytest.approx(2.0, abs=0.5)
 
     def test_a_single_crystal_with_noise_has_no_second(self):
         vectors, phases = _overlap_scan("noise")
@@ -1397,42 +1521,71 @@ class TestTheSecondCrystal:
         vectors, phases = _overlap_scan("same")
         assert _fit_two(vectors, phases, second_crystal=False).second_crystal is None
 
-    def test_the_crosshair_fit_finds_it_too(self):
-        from spyde.actions.vector_orientation_quantem import (
-            PeaksAdapter,
-            SinglePatternFitter,
-            phase_to_crystal,
-        )
-        from spyde.signals.orientation_map import phase_to_dict
+    def test_the_crosshair_finds_it_too_and_only_when_on(self):
         vectors, phases = _overlap_scan("same")
-        fitter = SinglePatternFitter(
-            [phase_to_crystal(p) for p in phases], PeaksAdapter(vectors),
-            energy_ev=200e3, k_max=1.2, angle_step_zone_axis_deg=3.0)
-        fitter.second_crystal = True
-        fitter.phases_meta = [phase_to_dict(p) for p in phases]
-        fit = fitter.fit(vectors.at(0, 0))
-        assert fit.second is not None and fit.second.accepted
+        fit = _crosshair_fit(_crosshair(vectors, phases), vectors.at(0, 0))
+        assert fit.second_tried and fit.second is not None and fit.second.accepted
         assert fit.second.misorientation_deg == pytest.approx(30.0, abs=1.0)
-        fitter.second_crystal = False
-        assert fitter.fit(vectors.at(0, 0)).second is None
+        off = _crosshair_fit(_crosshair(vectors, phases, False), vectors.at(0, 0))
+        assert off.second is None and not off.second_tried
 
-    def test_the_crosshair_baseline_is_the_same_in_every_session(self):
-        """The chance baseline is drawn from a seed the spots fix, the same in
-        any process: Python salts hash() per process."""
+    def test_the_crosshair_is_the_map_at_every_position(self, tmp_path):
+        """The crosshair runs the map's own procedure on one position: the
+        same second crystal, baseline and verdict, and the same first crystal
+        after its refit."""
+        from spyde.actions.vector_second_crystal import misorientation_deg, point_group
+        for kind in ("same", "two-phase", "noise"):
+            vectors, phases = _overlap_scan(kind, tmp_path)
+            result = _fit_two(vectors, phases)
+            second = result.second_crystal
+            fitter = _crosshair(vectors, phases)
+            ny, nx = vectors.nav_shape
+            for iy, ix in np.ndindex(ny, nx):
+                fit = _crosshair_fit(fitter, vectors.at(iy, ix))
+                where = (kind, iy, ix)
+                assert fit.second is not None or not second.candidates[iy, ix], where
+                if fit.second is None:
+                    continue
+                assert fit.second.accepted == second.accepted[iy, ix], where
+                assert fit.second.null_correlation == pytest.approx(
+                    float(second.null_correlation[iy, ix]), abs=1e-3), where
+                assert fit.second.correlation == pytest.approx(
+                    float(second.correlation[iy, ix]), abs=1e-3), where
+                if not fit.second.accepted:
+                    continue
+                assert fit.second.phase_index == second.phase_idx[iy, ix], where
+                assert fit.second.n_spots == second.n_spots[iy, ix], where
+                assert fit.phase_index == result.phase_idx[iy, ix], where
+                assert fit.correlation == pytest.approx(
+                    float(result.coarse_score[iy, ix]), abs=1e-3), where
+                group = point_group(result.phases_meta[fit.phase_index])
+                assert misorientation_deg(fit.quat, result.quats[iy, ix], group)[0] < 0.5, where
+                np.testing.assert_allclose(fit.strain, result.strain[iy, ix], atol=2e-4,
+                                           err_msg=str(where))
+
+    def test_the_baseline_is_the_same_in_every_process(self):
+        """The chance baseline's draws are seeded by the spots, not by
+        ``hash()``, which Python salts per process."""
         import subprocess
         import sys
-        code = ("import numpy as np, zlib; a = np.round(np.array([[0.1, 0.2], [0.3, -0.4]]), 4); "
-                "print(np.random.default_rng(zlib.crc32(a.tobytes())).uniform())")
-        import inspect
-
-        import spyde.actions.vector_second_crystal as module
-        assert "zlib.crc32" in inspect.getsource(module.second_for_one)
-        runs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                               env=dict(os.environ, PYTHONHASHSEED=seed)).stdout
-                for seed in ("1", "2")}
-        assert len(runs) == 1
+        code = ("import warnings; warnings.filterwarnings('ignore'); "
+                "from spyde.tests.migrated.test_vector_orientation_om import "
+                "_overlap_scan, _crosshair, _crosshair_fit; "
+                "vectors, phases = _overlap_scan('noise'); "
+                "fit = _crosshair_fit(_crosshair(vectors, phases), vectors.at(0, 1)); "
+                "print(repr(fit.second.null_correlation))")
+        runs = [subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                               env=dict(os.environ, PYTHONHASHSEED=seed), timeout=600,
+                               check=False)
+                for seed in ("1", "2")]
+        outputs = [run.stdout.strip().splitlines()[-1] if run.stdout.strip() else run.stderr
+                   for run in runs]
+        assert all(run.returncode == 0 for run in runs), outputs
+        assert outputs[0] == outputs[1]
 
     def test_the_overlay_and_the_readout_carry_it(self, monkeypatch):
+        import dataclasses
+
         import spyde.actions.vector_orientation_om as vom
         from spyde.actions.vector_overlay import DetectorPixels, quantem_orientation_fit
         from spyde.actions.vector_second_crystal import SecondFit
@@ -1456,12 +1609,31 @@ class TestTheSecondCrystal:
 
         sent = []
         monkeypatch.setattr(vom, "emit", sent.append)
+        fit.second_tried = True
         vom._emit_vom_fit(7, fit, ["Cu", "Nb"])
         assert sent[0]["second"] == {"phase": "Nb", "fraction": pytest.approx(0.18),
                                      "misorientation": pytest.approx(37.0), "twin": False}
         fit.second = None
+        fit.second_tried = True
         vom._emit_vom_fit(7, fit, ["Cu", "Nb"])
-        assert sent[1]["second"] is None
+        assert sent[1]["second"] is None and sent[1]["second_tried"]
+        # "off", not "none", when the fit did not look.
+        fit.second_tried = False
+        vom._emit_vom_fit(7, fit, ["Cu", "Nb"])
+        assert sent[2]["second"] is None and not sent[2]["second_tried"]
+        # Across phases there is no angle to report.
+        fit.second = dataclasses.replace(second, misorientation_deg=float("nan"))
+        vom._emit_vom_fit(7, fit, ["Cu", "Nb"])
+        assert sent[3]["second"]["misorientation"] is None
+
+    def test_the_toggle_reaches_the_crosshair_before_the_overlay_is_up(self, monkeypatch):
+        import spyde.actions.vector_orientation_om as vom
+        fitter = types.SimpleNamespace(second_crystal=False)
+        tree = types.SimpleNamespace(_vom_wizard=types.SimpleNamespace(fitter=fitter,
+                                                                       overlay=None))
+        monkeypatch.setattr(vom, "_src_plot_tree", lambda session, plot: (None, tree))
+        vom.vom_refine(None, None, {"second_crystal": True})
+        assert fitter.second_crystal is True
 
     def test_its_chips(self):
         from spyde.actions.vector_orientation_display import (
@@ -1483,7 +1655,7 @@ class TestTheSecondCrystal:
             twin=np.array([[False, False], [False, False]]))
         rgb_views, scalar_views = second_crystal_views(result)
         assert [label for label, _ in rgb_views] == ["2nd crystal", "2nd IPF-Z"]
-        assert [label for label, _, _ in scalar_views] == ["2nd fraction", "2nd misorientation"]
+        assert [label for label, _, _ in scalar_views] == ["2nd fraction", "2nd misorientation, same phase"]
         assert np.isnan(scalar_views[0][1][0, 1])
         _rgba, labels = second_legend_key(result)
         assert [label["text"].split()[0] for label in labels] == ["Cu", "Nb", "twin", "none"]

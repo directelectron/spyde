@@ -45,8 +45,23 @@ interface VomFit {
   strong_residual?: number | null
   correlation?: number | null; reliability?: number | null
   phase?: string
-  // The second crystal under the crosshair, when one was found.
+  // The second crystal under the crosshair, when one was found; the
+  // misorientation is null across phases. `second_tried` is false when the
+  // fit did not look for one.
   second?: { phase: string; fraction: number | null; misorientation: number | null; twin: boolean } | null
+  second_tried?: boolean
+}
+
+// "2nd: off", "2nd: none", or the crystal: its phase, share, and its angle to
+// the first when they are one phase, else the phase pair.
+function secondReadout(fit: VomFit): string {
+  if (!fit.second_tried) return '2nd: off'
+  const second = fit.second
+  if (!second) return '2nd: none'
+  const relation = second.misorientation == null
+    ? `${fit.phase ?? '?'} / ${second.phase}`
+    : `${Math.round(second.misorientation)}° from 1st${second.twin ? '  ·  twin' : ''}`
+  return `2nd: ${second.phase} ${Math.round(100 * (second.fraction ?? 0))}%  ·  ${relation}`
 }
 
 // The distortion solve's offer, as `vom_distortion` sends it.
@@ -165,6 +180,7 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
     sendAction('vom_generate_library', {
       cif_paths: paths, accelerating_voltage: voltage, resolution,
       in_plane_resolution: inPlaneResolution, minimum_intensity: minInt,
+      second_crystal: secondCrystal,
     }, windowId)
     setLibReady(true)
     setTab('Refine')
@@ -252,10 +268,7 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
               <div data-testid="vom-fit-spots">{`${fit.matched ?? 0} matched, off by ${num(fit.matched_residual, 3)}  ·  `
                 + `strong spots off by ${num(fit.strong_residual, 3)} Å⁻¹`}</div>
               {secondCrystal && (
-                <div data-testid="vom-second-readout">{fit.second
-                  ? `2nd: ${fit.second.phase} ${Math.round(100 * (fit.second.fraction ?? 0))}%  ·  `
-                    + `${Math.round(fit.second.misorientation ?? 0)}° from 1st${fit.second.twin ? '  ·  twin' : ''}`
-                  : '2nd: none'}</div>
+                <div data-testid="vom-second-readout">{secondReadout(fit)}</div>
               )}
               <div>{fit.exx == null
                 ? 'Strain: — (one row of spots; strain needs two directions)'

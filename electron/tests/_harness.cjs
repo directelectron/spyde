@@ -390,6 +390,9 @@ async function countColorPixels(page, kind) {
             // #30ff60: green high, red low-ish, blue PRESENT (≈96). The blue band
             // rejects the navigator's pure-green crosshair (blue≈0).
             if (k === 'green' && g > 150 && r < 130 && b > 50 && b < 170) n++
+            // #30d0ff, the second crystal's spots: blue full, green high, red
+            // low. An IPF key has cyans too, so compare counts, not presence.
+            if (k === 'cyan' && b > 220 && g > 170 && g < 235 && r < 90) n++
           }
         }
         return n

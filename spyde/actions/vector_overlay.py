@@ -796,7 +796,11 @@ def quantem_orientation_fit(*, rows, pixels: DetectorPixels, fitter,
             setattr(fitter, name, float(params[name]))
 
     try:
-        fit = fitter.fit(rows)
+        if getattr(fitter, "second_crystal", False):
+            from spyde.actions.vector_second_crystal import fit_with_second
+            fit = fit_with_second(fitter, rows)
+        else:
+            fit = fitter.fit(rows)
     except Exception as e:
         # A pattern that will not match still has measured vectors to draw, and
         # the caret's readout has to be told there is no fit.

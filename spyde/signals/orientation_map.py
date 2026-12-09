@@ -444,6 +444,12 @@ class VectorOrientationResult:
     # Provenance record ({"action", "params", "spyde_version"}) — same dict
     # convention as commit._stamp_provenance (script/app interchangeable).
     provenance: Optional[dict] = None
+    # What the elliptical-distortion solve did (pattern_distortion.DistortionSolve)
+    # and the second crystal where one was fitted (vector_second_crystal.
+    # SecondCrystal). Declared, not set on the side, so a copy of the result —
+    # the orientation smoothing's — carries them.
+    distortion_solve: Optional[object] = None
+    second_crystal: Optional[object] = None
 
     def strain_map(self, component: str = "exx") -> np.ndarray:
         idx = {"exx": 0, "eyy": 1, "exy": 2}[component]

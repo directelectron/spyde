@@ -95,15 +95,19 @@ def second_crystal_views(result) -> tuple:
     for index in range(len(result.phases_meta or [])):
         which[accepted & (phase_idx == index) & ~twin] = _PHASE_COLORS[index % len(_PHASE_COLORS)]
     which[twin] = _TWIN_COLOR
-    shown = dataclasses.replace(result, quats=np.asarray(second.quats, np.float32),
+    # NaN where there is none: an identity there, painted over below.
+    quats = np.where(accepted[..., None], np.asarray(second.quats, np.float32),
+                     np.array([1, 0, 0, 0], np.float32))
+    shown = dataclasses.replace(result, quats=quats,
                                 phase_idx=np.where(accepted, phase_idx, 0).astype(np.int16))
     ipf = np.asarray(shown.ipf_color_map("z")).copy()
     ipf[~accepted] = _NO_SECOND_COLOR
     fraction = np.where(accepted, np.asarray(second.fraction, float), np.nan).astype(np.float32)
+    # Same phase only: NaN across phases, where an angle means nothing.
     angle = np.where(accepted, np.asarray(second.misorientation_deg, float), np.nan).astype(np.float32)
     return ([("2nd crystal", which), ("2nd IPF-Z", ipf)],
             [("2nd fraction", fraction, (0.0, 0.6)),
-             ("2nd misorientation", angle, (0.0, 62.8))])
+             ("2nd misorientation, same phase", angle, (0.0, 62.8))])
 
 
 def second_legend_key(result):
