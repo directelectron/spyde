@@ -380,7 +380,7 @@ def add_map_views(session, tree, views: Sequence[tuple[str, Any]], *,
     views = [(label, np.nan_to_num(np.asarray(m, np.float32))) for label, m in views]
     if not views:
         return
-    title = tree.root.metadata.get_item("General.title", "")
+    title = tree.root.metadata.get_item("General.title", "Orientation")
     for label, m in views:
         try:
             child = hs.signals.Signal2D(m.copy())

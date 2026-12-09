@@ -28,6 +28,7 @@ from de_shell.ipc import emit, emit_status
 from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from spyde.actions._common import reciprocal_radius as _reciprocal_radius
+from spyde.actions.orientation_phases import UNFIT_COLOR, add_phase_chips, phase_legend
 
 log = logging.getLogger(__name__)
 
@@ -379,7 +380,7 @@ def _open_ipf_window(session, src, nav_shape, title="Orientation (IPF-Z)"):
     from spyde.actions.commit import commit_result_tree
     ny, nx = nav_shape
     blank = np.empty((ny, nx, 3), np.uint8)
-    blank[...] = _UNFIT_COLOR
+    blank[...] = UNFIT_COLOR
     return commit_result_tree(
         session, title=_ipf_title(src, title), primary=blank,
         provenance={"action": "Vector Orientation Mapping",
@@ -404,12 +405,12 @@ class _BandPainter:
         self.phases = list(phases)
         ny, nx = nav_shape
         self.rgb = np.empty((ny, nx, 3), np.uint8)
-        self.rgb[...] = _UNFIT_COLOR
+        self.rgb[...] = UNFIT_COLOR
 
     def on_band(self, row_start, row_stop, quats, phase_index) -> None:
         from spyde.signals.orientation_map import ipf_rgb
         band = np.empty((row_stop - row_start,) + self.rgb.shape[1:], np.uint8)
-        band[...] = _UNFIT_COLOR
+        band[...] = UNFIT_COLOR
         for index, phase in enumerate(self.phases):
             mask = phase_index == index
             if mask.any():
@@ -452,7 +453,7 @@ def _build_ipf_heatmap(session, src, result, title="Orientation (IPF-Z, live)",
             _attach(tree)
         except Exception as e:
             log.debug("attaching the IPF explorers failed: %s", e)
-        _add_phase_chips(tree, src, result, rgb)
+        add_phase_chips(tree, src, result, rgb)
         return tree
 
     base = src.metadata.get_item("General.title", "Signal")
@@ -692,110 +693,6 @@ def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
             tree.unregister_cancel(flag=stopped_flag)
 
 
-#: Phase colours, in library order. Chosen to stay distinguishable in both
-#: themes and under the common forms of colour blindness — a phase map is read
-#: as a set of regions, so the only thing the colours must do is separate.
-_PHASE_COLORS = (
-    (0x4C, 0x9B, 0xE8),   # blue
-    (0xE8, 0x7D, 0x3C),   # orange
-    (0x5C, 0xC8, 0x6E),   # green
-    (0xC6, 0x6B, 0xD8),   # purple
-    (0xE8, 0xC8, 0x4C),   # yellow
-)
-#: Where no template fit at all. Neutral grey rather than a sixth phase colour,
-#: so an unindexed region cannot be mistaken for a structure.
-_UNFIT_COLOR = (0x55, 0x58, 0x60)
-
-
-def fitted_positions(result) -> np.ndarray:
-    """``(ny, nx)`` bool — where a template was actually matched.
-
-    The correlation matcher reports no residual (that is the pose fit's
-    diagnostic), so a position is fitted where it has a correlation. Reading
-    the residual alone painted every position of a matcher's result grey."""
-    residual = np.isfinite(np.asarray(result.residual, dtype=float))
-    score = np.asarray(getattr(result, "coarse_score", np.nan), dtype=float)
-    return residual | (np.nan_to_num(score) > 0)
-
-
-def phase_map_rgb(result) -> np.ndarray:
-    """``(ny, nx, 3)`` uint8 — which crystal structure best explains each pattern.
-
-    A position whose fit did not converge is grey, not phase 0: the phase index
-    defaults to zero everywhere, so colouring it by index alone would paint
-    every unindexed pixel as the first phase and invent a region that is not
-    there.
-    """
-
-    phase_idx = np.asarray(result.phase_idx, dtype=int)
-    rgb = np.empty(phase_idx.shape + (3,), dtype=np.uint8)
-    rgb[...] = _UNFIT_COLOR
-    fitted = fitted_positions(result)
-    for index in range(len(getattr(result, "phases_meta", None) or [1])):
-        selected = fitted & (phase_idx == index)
-        if selected.any():
-            rgb[selected] = _PHASE_COLORS[index % len(_PHASE_COLORS)]
-    return rgb
-
-
-def phase_views(result, ipf_rgb) -> list:
-    """The chips a multi-phase orientation window carries beside its map:
-    the phase map, then the map restricted to each phase — one crystal's
-    grains alone, the rest in the unfit grey — so a phase can be looked at
-    on its own. Empty for a single phase, whose phase map says nothing."""
-    metas = list(getattr(result, "phases_meta", None) or [])
-    if len(metas) < 2:
-        return []
-    ipf_rgb = np.asarray(ipf_rgb)
-    phase_idx = np.asarray(result.phase_idx, dtype=int)
-    fitted = fitted_positions(result)
-    views = [("Phase", phase_map_rgb(result))]
-    for index, meta in enumerate(metas):
-        only = np.empty_like(ipf_rgb)
-        only[...] = _UNFIT_COLOR
-        selected = fitted & (phase_idx == index)
-        only[selected] = ipf_rgb[selected]
-        views.append((str(meta.get("name", f"phase {index}")), only))
-    return views
-
-
-def _phase_legend(result) -> list[dict]:
-    """``[{name, color, fraction}]`` — what each phase colour means and how much
-    of the scan it claims, for the status line and the window's provenance."""
-
-    phase_idx = np.asarray(result.phase_idx, dtype=int)
-    fitted = fitted_positions(result)
-    total = max(int(fitted.sum()), 1)
-    legend = []
-    for index, meta in enumerate(getattr(result, "phases_meta", None) or []):
-        count = int((fitted & (phase_idx == index)).sum())
-        red, green, blue = _PHASE_COLORS[index % len(_PHASE_COLORS)]
-        legend.append({"name": str(meta.get("name", f"phase {index}")),
-                       "color": f"#{red:02x}{green:02x}{blue:02x}",
-                       "fraction": count / total})
-    return legend
-
-
-def _add_phase_chips(tree, src, result, ipf_rgb) -> None:
-    """Put the phase map and the per-phase orientation maps on the window
-    as chips beside the IPF-X/Y/Z projections (see :func:`phase_views`).
-    Appended AFTER the explorer's own chips, so neither erases the other."""
-    from spyde.actions.commit import navigation_extent
-    from spyde.actions.views import emit_view_figure, register_views
-
-    views = phase_views(result, ipf_rgb)
-    if not views:
-        return
-    signal_plot = next(iter(getattr(tree, "signal_plots", []) or []), None)
-    window_id = getattr(signal_plot, "window_id", None)
-    if window_id is None:
-        return
-    axes = navigation_extent(src, np.asarray(ipf_rgb).shape[:2])
-    register_views(window_id, views, append=True, axes=axes)
-    for label, image in views:
-        emit_view_figure(window_id, image, label, kind="2d", axes=axes)
-
-
 def _build_result_windows(session, src, result, *, smooth=False,
                           ipf_tree=None) -> None:
     """Commit the fitted field: an IPF-Z orientation window (RGB, with the
@@ -808,7 +705,7 @@ def _build_result_windows(session, src, result, *, smooth=False,
 
     # One phase is the whole scan by construction, so a map of it says nothing.
     if len(getattr(result, "phases_meta", None) or []) > 1:
-        legend = _phase_legend(result)
+        legend = phase_legend(result)
         emit_status("Phase: " + ", ".join(
             f"{entry['name']} {entry['fraction']:.0%}" for entry in legend))
 

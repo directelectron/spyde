@@ -11,7 +11,6 @@ The mixin only USES ``self.<attr>`` / ``self.<method>`` (``self._add_signal``,
 """
 from __future__ import annotations
 
-import functools
 import logging
 import os
 import threading
@@ -23,10 +22,12 @@ from hyperspy.signal import BaseSignal
 
 from de_shell import ipc
 from de_shell.ipc import emit, emit_status
-from spyde.backend._ebsd_files import ORIENTATION_EXTS, PATTERN_EXTS
 from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
+
+#: EDAX's EBSD pattern files, 8-bit and 16-bit.
+EDAX_PATTERN_EXTS = (".up1", ".up2")
 
 # Every extension here opens through ``load_aligned`` as a LAZY signal, so a
 # format belongs on this list only if its reader leaves the data on disk when
@@ -40,20 +41,25 @@ log = logging.getLogger(__name__)
 # Ambiguous extensions (``.h5``, EMPAD's ``.xml``) are left out because several
 # readers claim them, and ``.npy`` because it carries no navigation axes, so a
 # 4-D array would open with no navigator. ``test_lazy_formats.py`` pins both halves.
-#
-# Two kinds are not HyperSpy formats (``_ebsd_files``): EDAX's EBSD patterns,
-# memory-mapped like an MRC, and the orientation files, which are small text
-# tables read whole and open as an orientation map rather than a signal.
-SUPPORTED_EXTS = (
+# EDAX's EBSD patterns are read by SpyDE's own RosettaSciIO plugin
+# (``spyde.external.rsciio_edax``), memory-mapped per block like an MRC.
+DATASET_EXTS = (
     ".hspy", ".zspy", ".mrc", ".tif", ".tiff", ".de5", ".csb",
     ".dm3", ".dm4",          # Gatan DigitalMicrograph
     ".emd",                  # Velox (incl. EDS spectrum images) and Berkeley EMD
     ".mib",                  # Quantum Detectors Merlin (beside its .hdr)
     ".blo",                  # NanoMegas / ASTAR blockfile
     ".rpl",                  # Ripple header (beside its .raw)
-    *PATTERN_EXTS,           # EDAX EBSD patterns (.up1, .up2)
-    *ORIENTATION_EXTS,       # orientation maps (EDAX .ang, Oxford/Bruker .ctf)
+    *EDAX_PATTERN_EXTS,
 )
+
+#: Orientation files are not datasets: small text tables, read whole, that
+#: open as an orientation-map window (``actions.orientation_file``). Anything
+#: that stacks, aligns or reads files as data takes ``DATASET_EXTS``.
+ORIENTATION_EXTS = (".ang", ".ctf")
+
+#: What File > Open accepts.
+SUPPORTED_EXTS = DATASET_EXTS + ORIENTATION_EXTS
 
 #: Formats that store their own navigation shape and calibration, so the
 #: open-time scan-shape prompt has nothing to ask. The rest (``.mrc``,
@@ -267,8 +273,10 @@ class FileLoaderMixin:
         large = (os.path.isdir(path) or _dataset_size_bytes(path) >= 1e9)
         name = os.path.basename(path)
         hint = " (first open of a large file can take a while)" if large else ""
-        ipc.emit({"type": "loading", "busy": True, "text": f"Reading {name}…{hint}"})
-        emit_status(f"Reading {name}…{hint}")
+        # An orientation file is a text table, parsed whole: the slow part.
+        what = "orientations from " if ext in ORIENTATION_EXTS else ""
+        ipc.emit({"type": "loading", "busy": True, "text": f"Reading {what}{name}…{hint}"})
+        emit_status(f"Reading {what}{name}…{hint}")
         threading.Thread(
             target=self.bound_to_workspace(self._load_file_thread),
             args=(path,),
@@ -306,8 +314,7 @@ class FileLoaderMixin:
 
     @classmethod
     def load_aligned(cls, path: str, **kw):
-        """``hs.load(path, lazy=True)`` with STORAGE-ALIGNED chunks, always
-        (EDAX's pattern files read through ``_ebsd_files.load_patterns``).
+        """``hs.load(path, lazy=True)`` with STORAGE-ALIGNED chunks, always.
 
         THE one door for opening a file. Every caller gets whole-signal chunks
         without having to remember the two-step, because forgetting it is
@@ -332,11 +339,7 @@ class FileLoaderMixin:
         harness movie silently got the balanced-cube chunking and every
         navigator sum and frame read on it paid the 5x above.
         """
-        if _path_ext(path) in PATTERN_EXTS:
-            from spyde.backend._ebsd_files import load_patterns as read
-        else:
-            read = functools.partial(hs.load, lazy=True)
-        sig = read(path, **kw)
+        sig = hs.load(path, lazy=True, **kw)
         first = sig[0] if isinstance(sig, list) else sig
         ch = cls._signal_spanning_chunks(first)
         if ch is None:
@@ -344,7 +347,7 @@ class FileLoaderMixin:
         if cls._reblock_wrapped_source(first, ch):
             return sig
         try:
-            return read(path, chunks=ch, **kw)
+            return hs.load(path, lazy=True, chunks=ch, **kw)
         except Exception as e:
             # A reader that rejects `chunks=` (rsciio's lazy TIFF does) keeps
             # the default rather than failing the open.
@@ -558,7 +561,7 @@ class FileLoaderMixin:
         """True for an EDAX pattern file whose grid was found — in its own
         header or in the orientation file beside it — so there is nothing to
         ask. One that opened as a flat stack still gets the prompt."""
-        return (_path_ext(path) in PATTERN_EXTS
+        return (_path_ext(path) in EDAX_PATTERN_EXTS
                 and sig.axes_manager.navigation_dimension == 2)
 
     # Axis names identifying a MOVIE / sequential-stack leading axis (NOT a
@@ -739,10 +742,8 @@ class FileLoaderMixin:
         if len(paths) < 2:
             emit_error("Load Stack needs at least two files.")
             return
-        # An orientation file is a map, not a dataset, so it has no place in a stack.
         bad = [p for p in paths
-               if _path_ext(p) not in SUPPORTED_EXTS
-               or _path_ext(p) in ORIENTATION_EXTS
+               if _path_ext(p) not in DATASET_EXTS
                or not _is_supported_dataset_path(p)]
         if bad:
             emit_error(f"Cannot stack — missing/unsupported: "

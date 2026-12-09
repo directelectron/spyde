@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 
 from spyde.backend._session_files import (
-    SELF_DESCRIBING_EXTS, SUPPORTED_EXTS, FileLoaderMixin,
+    DATASET_EXTS, SELF_DESCRIBING_EXTS, SUPPORTED_EXTS, FileLoaderMixin,
 )
 
 DATA = Path(__file__).parent / "data" / "lazy_formats"
@@ -105,7 +105,7 @@ def _merlin(tmp_path):
 def _edax_patterns(tmp_path, extension, dtype):
     """An EDAX pattern file, version 1 (no grid in the header), beside the
     orientation file that gives its 6 x 5 grid."""
-    from spyde.backend._ebsd_files import ScanGrid
+    from spyde.external.rsciio_edax._grid import ScanGrid
     from spyde.tests.migrated.test_ebsd_files import write_ang, write_up
     path = write_up(tmp_path / f"scan{extension}", _frames((30, 32, 32), dtype))
     write_ang(tmp_path / "scan.ang", ScanGrid(6, 5, 5, 1.0, 1.0))
@@ -192,12 +192,10 @@ class TestTheListIsLazy:
     def test_every_listed_extension_is_covered_here_or_was_before(self):
         """A new extension must come with a laziness test. The original seven
         have their own suites (test_zspy_load, test_csb_reader, the MRC and
-        TIFF loaders). Orientation files are small text tables that open as
-        an orientation map, not a lazy signal (test_ebsd_files)."""
-        from spyde.backend._ebsd_files import ORIENTATION_EXTS
+        TIFF loaders). Orientation files are not datasets (test_ebsd_files)."""
         tested = set(ON_DISK) | {".dm3", ".emd"}
         original = {".hspy", ".zspy", ".mrc", ".tif", ".tiff", ".de5", ".csb"}
-        assert set(SUPPORTED_EXTS) <= tested | original | set(ORIENTATION_EXTS)
+        assert set(DATASET_EXTS) <= tested | original
 
 
 class TestTheSelfDescribingOnesSkipThePrompt:
