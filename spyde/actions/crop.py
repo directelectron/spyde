@@ -1,10 +1,10 @@
 """
 crop.py — Crop: cut a dataset down on any of its axes, as a new dataset.
 
-Every axis of the displayed signal gets a range — the image or detector, the
-scan, the time axis of a movie — and every plot that draws one of those axes
-gets a box on it: a rectangle on the signal plot and on a scan navigator, a
-span on a time navigator. The panel's sliders and fields, and those on-plot
+Every axis of the displayed signal gets a range — the image or detector, a
+spectrum's energy axis, the scan, the time axis of a movie — and every plot
+that draws one of those axes gets a box on it: a rectangle on an image and on
+a scan navigator, a span on a spectrum and on a time navigator. The panel's sliders and fields, and those on-plot
 boxes, are views of the ONE set of ranges a :class:`CropController` holds, so
 moving any of them moves the rest.
 

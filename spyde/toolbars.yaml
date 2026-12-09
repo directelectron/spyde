@@ -77,15 +77,42 @@ functions:
     toolbar_side: bottom
     navigation: False
     toggle: True
+  Rebin Spectrum:
+    description: >-
+      Rebin the spectrum, the scan, or both. The counts in each bin are
+      summed. When the factor does not divide the spectrum, its last few
+      channels are dropped.
+    icon: drawing/toolbars/icons/rebin.svg
+    parameters:
+      scan_x:
+        name: Scan X
+        group: navigation
+        type: int
+        default: 1
+      scan_y:
+        name: Scan Y
+        group: navigation
+        type: int
+        default: 1
+      energy:
+        name: Energy (sum)
+        group: signal
+        type: int
+        default: 2
+    function: spyde.actions.base.RebinSpectrumAction
+    plot_dim: [ 1 ]
+    toolbar_side: bottom
+    navigation: False
+    toggle: True
   Crop:
     description: >-
-      Crop the dataset on any of its axes: the image or detector, the scan,
-      the time axis of a movie. Drag the boxes on the plots, the sliders, or
-      type a range. The result opens as a new dataset, lazily (no data is
-      copied).
+      Crop the dataset on any of its axes: the image or detector, a
+      spectrum's energy range, the scan, the time axis of a movie. Drag the
+      boxes on the plots, the sliders, or type a range. The result opens as a
+      new dataset, lazily (no data is copied).
     icon: drawing/toolbars/icons/crop.svg
     function: spyde.actions.crop.crop
-    plot_dim: [ 2 ]
+    plot_dim: [ 1, 2 ]
     toolbar_side: bottom
     navigation: False
   Center Zero Beam:
