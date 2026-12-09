@@ -813,7 +813,7 @@ class TestTheEllipticalDistortionIsSolved:
     measurable, and the field is refitted without it."""
 
     def test_an_ellipse_at_an_angle_is_recovered_and_the_refit_improves(self):
-        from spyde.actions.vector_orientation_quantem import ellipse_matrix
+        from spyde.actions.pattern_distortion import ellipse_matrix
         vectors, phase = _zone_axis_scan(ellipse_matrix(1.02, 0.04, 35.0))
         as_recorded = _fit(vectors, phase, solve_distortion=False)
         solved = _fit(vectors, phase, solve_distortion=True)
@@ -836,7 +836,7 @@ class TestTheEllipticalDistortionIsSolved:
         assert last["correlation_median"] > first["correlation_median"]
 
     def test_an_ellipse_along_an_axis_is_solved_too(self):
-        from spyde.actions.vector_orientation_quantem import ellipse_parameters
+        from spyde.actions.pattern_distortion import ellipse_parameters
         distortion = np.diag([1.04, 0.99])
         vectors, phase = _zone_axis_scan(distortion)
         solve = _fit(vectors, phase, solve_distortion=True).distortion_solve
@@ -859,7 +859,7 @@ class TestTheEllipticalDistortionIsSolved:
     def test_a_stored_correction_is_applied_before_the_fit(self):
         """Vectors corrected by the stored calibration fit as undistorted:
         nothing is left to solve."""
-        from spyde.actions.vector_orientation_quantem import ellipse_matrix
+        from spyde.actions.pattern_distortion import ellipse_matrix
         distortion = ellipse_matrix(1.02, 0.04, 35.0)
         vectors, phase = _zone_axis_scan(distortion)
         result = _fit(vectors, phase, solve_distortion=True,
@@ -873,8 +873,8 @@ class TestTheCalibrationIsPyxems:
     and the template orientation mapping built on it — undoes it too."""
 
     def test_pyxem_straightens_a_ring_with_the_stored_ellipse(self):
-        from spyde.actions.vector_orientation_om import affine_from_distortion
-        from spyde.actions.vector_orientation_quantem import ellipse_matrix
+        from spyde.pattern_calibration import affine_from_distortion
+        from spyde.actions.pattern_distortion import ellipse_matrix
 
         size, scale = 128, 0.01
         k = (np.arange(size) - size / 2) * scale
@@ -904,11 +904,11 @@ class TestTheCalibrationIsPyxems:
         assert corrected.mean() == pytest.approx(0.45, abs=0.005)
 
     def test_the_conversion_round_trips(self):
-        from spyde.actions.vector_orientation_om import (
+        from spyde.pattern_calibration import (
             affine_from_distortion,
             distortion_from_affine,
         )
-        from spyde.actions.vector_orientation_quantem import ellipse_matrix
+        from spyde.actions.pattern_distortion import ellipse_matrix
         distortion = ellipse_matrix(1.0, 0.05, 120.0)
         assert distortion_from_affine(affine_from_distortion(distortion)) == \
             pytest.approx(distortion)
@@ -938,8 +938,9 @@ class TestTheCorrectionIsOffered:
         on the same vectors starts from the corrected pattern."""
         import spyde.actions.vector_orientation_om as vom
         import spyde.actions.vector_orientation_quantem as quantem
+        import spyde.pattern_calibration as pattern_calibration
         import spyde.torch_device as _gpu
-        from spyde.actions.vector_orientation_quantem import (
+        from spyde.actions.pattern_distortion import (
             ellipse_matrix,
             ellipse_parameters,
         )
@@ -951,7 +952,7 @@ class TestTheCorrectionIsOffered:
             source = vtree.vectors_source
             assert source is not vtree
             vectors = vtree.diffraction_vectors
-            assert vom.stored_correction(vectors, vtree) == pytest.approx(np.eye(2))
+            assert pattern_calibration.stored_correction(vectors, vtree) == pytest.approx(np.eye(2))
             # An overlay drawn on the dataset is a node of its tree too, with
             # no calibration to write to (the app's found-vectors overlay is).
             source.add_overlay(source.root, lambda **kwargs: {}, name="probe",
@@ -961,7 +962,7 @@ class TestTheCorrectionIsOffered:
             before = [(float(a.scale), float(a.offset)) for a in axes]
             origin = [-o / s for s, o in before]
             distortion = ellipse_matrix(1.02, 0.04, 35.0)
-            vom.apply_distortion_to_dataset(session, source, distortion)
+            pattern_calibration.apply_distortion_to_dataset(session, source, distortion)
             # The edit re-pushes every plot of the dataset; let those land
             # here rather than in whichever test runs next.
             _settle(session)
@@ -971,14 +972,14 @@ class TestTheCorrectionIsOffered:
             assert after[1][0] == pytest.approx(before[1][0] / 1.02)
             assert [-o / s for s, o in after] == pytest.approx(origin)
 
-            stored = vom.distortion_from_affine(source.root.calibration.affine)
+            stored = pattern_calibration.distortion_from_affine(source.root.calibration.affine)
             scale, ellipticity, angle = ellipse_parameters(stored)
             assert scale == pytest.approx(1.0)
             assert ellipticity == pytest.approx(0.04, abs=1e-6)
             assert angle == pytest.approx(35.0, abs=1e-4)
 
             # The same vectors now come corrected for the whole distortion.
-            assert vom.stored_correction(vectors, vtree) == \
+            assert pattern_calibration.stored_correction(vectors, vtree) == \
                 pytest.approx(np.linalg.inv(distortion), abs=1e-6)
             seen = {}
             monkeypatch.setattr(
@@ -994,7 +995,7 @@ class TestTheCorrectionIsOffered:
 
     def test_the_prompt_says_how_elliptical_at_what_angle_and_how_off_scale(self):
         from spyde.actions.vector_orientation_om import distortion_prompt
-        from spyde.actions.vector_orientation_quantem import (
+        from spyde.actions.pattern_distortion import (
             DistortionSolve,
             ellipse_matrix,
         )
@@ -1039,7 +1040,7 @@ class TestTheResultIsLegible:
         assert strong_peaks(peaks, 0.05).tolist() == [False, True, True, False]
 
     def test_the_phase_chip_has_a_legend(self):
-        from spyde.actions.vector_orientation_om import phase_legend_key
+        from spyde.actions.vector_orientation_display import phase_legend_key
         result = TestThePhaseMapAndItsChips._result([[0, 1], [1, 0]],
                                                     [[0.9, 0.8], [0.0, 0.7]])
         rgba, labels = phase_legend_key(result)
@@ -1048,7 +1049,7 @@ class TestTheResultIsLegible:
         assert rgba.shape[-1] == 4 and rgba[..., 3].any()
 
     def test_quality_chips_are_blank_where_nothing_fitted(self):
-        from spyde.actions.vector_orientation_om import quality_views
+        from spyde.actions.vector_orientation_display import quality_views
         result = TestThePhaseMapAndItsChips._result([[0, 1], [1, 0]],
                                                     [[0.9, 0.8], [0.0, 0.7]])
         result.reliability = np.full((2, 2), 0.2, np.float32)
@@ -1058,8 +1059,8 @@ class TestTheResultIsLegible:
         assert views["Correlation"][0, 0] == pytest.approx(0.9)
 
     def test_the_strain_note_says_what_zero_means(self):
-        from spyde.actions.vector_orientation_om import strain_note
-        from spyde.actions.vector_orientation_quantem import DistortionSolve
+        from spyde.actions.vector_orientation_display import strain_note
+        from spyde.actions.pattern_distortion import DistortionSolve
         result = TestThePhaseMapAndItsChips._result([[0, 0]], [[0.9, 0.9]])
         result.strain = np.full((1, 2, 3), -0.03, np.float32)
         result.distortion_solve = None

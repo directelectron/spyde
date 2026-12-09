@@ -28,6 +28,17 @@ from de_shell.ipc import emit, emit_status
 from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from spyde.actions._common import reciprocal_radius as _reciprocal_radius
+from spyde.actions.vector_orientation_display import (
+    phase_legend_key,
+    pin_note,
+    quality_views,
+    strain_note,
+)
+from spyde.pattern_calibration import (
+    apply_distortion_to_dataset,
+    stored_correction,
+    vectors_source,
+)
 
 log = logging.getLogger(__name__)
 
@@ -689,12 +700,6 @@ def _adopt_distortion_solve(tree, wiz, result) -> None:
             log.debug("redrawing the preview with the solved distortion failed: %s", e)
 
 
-def _vectors_source(tree):
-    """The dataset the vectors on *tree* were found on — where a corrected
-    calibration is read from and written to."""
-    return getattr(tree, "vectors_source", None) or tree
-
-
 # ── The stored calibration ─────────────────────────────────────────────────
 #
 # A pattern's elliptical distortion is kept where pyxem keeps it, as the
@@ -705,51 +710,6 @@ def _vectors_source(tree):
 # conversions below are to and from the (kx, ky) ``measured = M @ true`` the
 # vector fit works in. The isotropic part of a correction is not stored there
 # but in the axis scales, which is what the scale means.
-
-AFFINE_KEY = "General.affine_transformation"
-
-
-def affine_from_distortion(distortion) -> np.ndarray:
-    """pyxem's 3x3 for a ``(2, 2)`` (kx, ky) distortion."""
-    m = np.asarray(distortion, float)
-    return np.array([[m[1, 1], -m[0, 1], 0.0],
-                     [-m[1, 0], m[0, 0], 0.0],
-                     [0.0, 0.0, 1.0]])
-
-
-def distortion_from_affine(affine) -> np.ndarray:
-    """The ``(2, 2)`` (kx, ky) distortion a pyxem 3x3 describes; the
-    identity for none."""
-    if affine is None:
-        return np.eye(2)
-    a = np.asarray(affine, float)
-    return np.array([[a[1, 1], -a[0, 1]],
-                     [-a[1, 0], a[0, 0]]])
-
-
-def stored_correction(vectors, tree) -> np.ndarray:
-    """``(2, 2)`` that brings *vectors* to the dataset's current calibration.
-
-    The peak finder does not apply the stored distortion, so its inverse is
-    always owed. And the vectors keep the pixel scale they were found with
-    (``found_pixel_scale``), so a scale corrected since — by Apply — is owed
-    too: re-running on the same vectors starts from the corrected pattern
-    rather than solving the same correction again.
-    """
-    if tree is None:
-        return np.eye(2)
-    from spyde.metadata_extract import _displayed_signal
-    from spyde.reciprocal_units import inverse_angstrom_per_pixel
-    signal = _displayed_signal(_vectors_source(tree))
-    axes = list(signal.axes_manager.signal_axes)[:2]
-    found = getattr(vectors, "found_pixel_scale", None)
-    scale = np.eye(2)
-    if found is not None and len(axes) == 2:
-        now = [inverse_angstrom_per_pixel(axis, signal) for axis in axes]
-        if all(value is not None for value in now) and all(found):
-            scale = np.diag([now[0] / found[0], now[1] / found[1]])
-    ellipse = distortion_from_affine(signal.metadata.get_item(AFFINE_KEY, None))
-    return np.linalg.inv(ellipse) @ scale
 
 
 def distortion_prompt(result) -> dict | None:
@@ -781,7 +741,7 @@ def _emit_distortion_prompt(tree, result, window_id) -> None:
     message = {"type": "vom_distortion", "window_id": window_id,
                "found": prompt is not None}
     if prompt is not None:
-        source = _vectors_source(tree)
+        source = vectors_source(tree)
         message["dataset"] = source.root.metadata.get_item("General.title", "dataset")
         message.update(prompt)
     emit(message)
@@ -796,72 +756,12 @@ def vom_apply_correction(session, plot, payload) -> None:
     if result is None or distortion_prompt(result) is None:
         emit_error("Distortion: run Compute Maps with Solve elliptical distortion first")
         return
-    source = _vectors_source(tree)
+    source = vectors_source(tree)
     apply_distortion_to_dataset(session, source, result.distortion_solve.distortion)
     title = source.root.metadata.get_item("General.title", "the dataset")
     emit({"type": "vom_distortion_applied",
           "window_id": getattr(src, "window_id", None), "ok": True})
     emit_status(f"Distortion correction applied to {title}.")
-
-
-def apply_distortion_to_dataset(session, source_tree, distortion) -> None:
-    """Correct *source_tree* for *distortion* (``measured = D @ true``, on
-    top of whatever the dataset already stores).
-
-    The isotropic part divides both axis scales alike, through the axes
-    table's own edit — which keeps the origin pixel and recalibrates every
-    plot of the tree. The rest, a unit-mean ellipse, is composed into the
-    stored calibration affine, where azimuthal integration applies it and
-    the vector fit reads it back (:func:`stored_correction`). An ellipse is
-    never written into the axis scales: its axes lie at any angle.
-    """
-    from spyde.actions.vector_orientation_quantem import (
-        ellipse_parameters,
-        symmetric_part,
-    )
-    from spyde.metadata_extract import _displayed_signal
-    distortion = symmetric_part(distortion)
-    scale, _ellipticity, _angle = ellipse_parameters(distortion)
-    ellipse = distortion / scale
-
-    signal = _displayed_signal(source_tree)
-    plot = next((p for p in session._plots
-                 if not getattr(p, "is_navigator", False)
-                 and getattr(p, "signal_tree", None) is source_tree), None)
-    if plot is None:
-        raise RuntimeError("the dataset has no open signal window")
-    every_axis = list(signal.axes_manager._axes)
-    for axis in list(signal.axes_manager.signal_axes)[:2]:
-        index = next(i for i, each in enumerate(every_axis) if each is axis)
-        session._set_axis(plot, {"index": index, "field": "scale",
-                                 "value": float(axis.scale) / scale})
-
-    stored = distortion_from_affine(signal.metadata.get_item(AFFINE_KEY, None))
-    combined = symmetric_part(stored @ ellipse)
-    combined = combined / ellipse_parameters(combined)[0]
-    affine = affine_from_distortion(combined)
-    # Every node of the tree, so a binned or cropped view integrates the same.
-    for node in _tree_signals(source_tree):
-        node.metadata.set_item(AFFINE_KEY, affine.copy())
-    session._emit_metadata(source_tree)
-
-
-def _tree_signals(tree) -> list:
-    """The root and every node of *tree* still showing the same pattern —
-    signal axes in the root's units, not an integration's radius and angle,
-    and a dataset rather than an overlay drawn on one."""
-    from hyperspy.signal import BaseSignal
-
-    def units(signal):
-        return [getattr(axis, "units", "") for axis in signal.axes_manager.signal_axes]
-
-    signals = [tree.root]
-    walk = getattr(tree, "walk", None)
-    for node in (walk() if walk is not None else []):
-        signal = getattr(node, "signal", None)
-        if isinstance(signal, BaseSignal) and signal is not tree.root                 and units(signal) == units(tree.root):
-            signals.append(signal)
-    return signals
 
 
 def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
@@ -1002,90 +902,6 @@ def phase_views(result, ipf_rgb) -> list:
     return views
 
 
-def quality_views(result) -> list:
-    """``[(label, (ny, nx) float, (lo, hi))]`` — the correlation each
-    position's best template reached (0-1, comparable across positions and
-    phases) and its reliability (how far that beat the best orientation
-    well away from it). NaN where nothing fitted."""
-    fitted = fitted_positions(result)
-    out = []
-    score = np.where(fitted, np.asarray(result.coarse_score, float), np.nan)
-    out.append(("Correlation", score.astype(np.float32), (0.0, 1.0)))
-    reliability = getattr(result, "reliability", None)
-    if reliability is not None:
-        reliability = np.where(fitted, np.asarray(reliability, float), np.nan)
-        top = (float(np.nanpercentile(reliability, 99))
-               if np.isfinite(reliability).any() else 1.0)
-        out.append(("Reliability", reliability.astype(np.float32),
-                    (0.0, max(top, 1e-3))))
-    return out
-
-
-#: The legend key's swatch rows: pixels per phase, and the swatch's share of
-#: the key's width (the rest holds the label).
-_LEGEND_ROW_PX = 24
-_LEGEND_WIDTH_PX = 150
-_LEGEND_SWATCH = 0.16
-
-
-def phase_legend_key(result):
-    """``(rgba, labels)`` for a key pinned on the phase chip: one colour
-    swatch per phase and its name and share of the fitted scan, then the
-    unfit grey — so the map says which colour is which without the status
-    line that has already gone."""
-    legend = _phase_legend(result)
-    if not legend:
-        return None
-    entries = [(entry["name"] + f"  {entry['fraction']:.0%}",
-                tuple(int(entry["color"][i:i + 2], 16) for i in (1, 3, 5)))
-               for entry in legend]
-    entries.append(("no fit", _UNFIT_COLOR))
-    rows = len(entries)
-    rgba = np.zeros((rows * _LEGEND_ROW_PX, _LEGEND_WIDTH_PX, 4), np.uint8)
-    swatch = int(_LEGEND_WIDTH_PX * _LEGEND_SWATCH)
-    labels = []
-    for row, (text, color) in enumerate(entries):
-        top = row * _LEGEND_ROW_PX
-        rgba[top + 5:top + _LEGEND_ROW_PX - 5, 6:6 + swatch, :3] = color
-        rgba[top + 5:top + _LEGEND_ROW_PX - 5, 6:6 + swatch, 3] = 255
-        labels.append({"x": (swatch + 14) / _LEGEND_WIDTH_PX,
-                       "y": (row + 0.5) / rows, "text": text, "align": "left"})
-    return rgba, labels
-
-
-def strain_note(result) -> str:
-    """One line for the strain window: what the zero of the map means, and
-    why positions are blank."""
-    solve = getattr(result, "distortion_solve", None)
-    blank = "blank = one spot row"
-    if solve is not None and solve.applied:
-        return f"Distortion solved: 0 = mean lattice · {blank}"
-    strain = np.asarray(result.strain, float)
-    if not np.isfinite(strain[..., :2]).any():
-        return "Blank: one row of spots, strain needs two directions"
-    median = 100.0 * float(np.nanmedian(strain[..., :2]))
-    if abs(median) >= 100.0 * 0.005:
-        return f"Median {median:+.1f} %: check calibration · {blank}"
-    return f"Median {median:+.1f} % · {blank}"
-
-
-def _pin_note(tree, text: str) -> None:
-    """Pin *text* as a one-line key across the top of *tree*'s map."""
-    signal_plot = next(iter(getattr(tree, "signal_plots", []) or []), None)
-    p2d = getattr(signal_plot, "_plot2d", signal_plot)
-    add_key = getattr(p2d, "add_key", None)
-    if add_key is None:
-        return
-    try:
-        from spyde.actions.ipf_view import IPF_KEY_BG, IPF_KEY_BORDER
-        add_key(np.zeros((12, 400, 4), np.uint8), corner="top-left", size=0.9,
-                hover_only=False, name="strain_note", bgcolor=IPF_KEY_BG,
-                border=IPF_KEY_BORDER,
-                labels=[{"x": 0.01, "y": 0.5, "text": text, "align": "left"}])
-    except Exception as e:
-        log.debug("pinning the strain note failed: %s", e)
-
-
 def _phase_legend(result) -> list[dict]:
     """``[{name, color, fraction}]`` — what each phase colour means and how much
     of the scan it claims, for the status line and the window's provenance."""
@@ -1176,4 +992,4 @@ def _build_strain_window(session, src, result, *, smooth=False) -> None:
         provenance={"action": "Vector Orientation Mapping",
                     "source_title": base, "params": {"smooth": bool(smooth)}},
     )
-    _pin_note(tree, strain_note(result))
+    pin_note(tree, strain_note(result))
