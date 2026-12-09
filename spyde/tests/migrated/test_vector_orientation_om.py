@@ -219,7 +219,7 @@ class TestVectorOrientationOM:
             nav_shape = (4, 5)
 
         wizard = types.SimpleNamespace(
-            lib=types.SimpleNamespace(inverse_angstrom_factor=1.0),
+            fitter=types.SimpleNamespace(inverse_angstrom_factor=1.0),
             phases=[object()], voltage=200.0, recip_r=1.5)
         calls = []
 
@@ -265,12 +265,130 @@ class TestVectorOrientationOM:
             quantem, "compute_vector_orientation_quantem",
             lambda *a, **k: (seen.update(k), "RESULT")[1])
         wizard = types.SimpleNamespace(
-            lib=types.SimpleNamespace(inverse_angstrom_factor=1.0),
+            fitter=types.SimpleNamespace(inverse_angstrom_factor=1.0),
             phases=[object()], voltage=200.0, recip_r=1.5)
         vom._fit_field(_Vecs(), wizard,
                        {"pair_distance": 0.07, "sigma_excitation": 0.03})
         assert seen["params"] == {"pair_distance": 0.07, "sigma_excitation": 0.03}
 
+    @pytest.mark.parametrize("shown_at_find, shown_after", [
+        ("A^-1", "nm^-1"),     # found in Å⁻¹, then the detector shown in nm⁻¹
+        ("nm^-1", "A^-1"),     # shown in nm⁻¹ to find, then put back
+        ("nm^-1", None),
+        ("px", "A^-1"),        # found with the detector shown in pixels
+    ])
+    def test_the_units_toggle_never_changes_what_the_vectors_measure(
+            self, monkeypatch, shown_at_find, shown_after):
+        """Vectors keep the calibration they were found in, whatever the
+        dataset shows afterwards, and reach the matcher in Å⁻¹ — in the
+        preview and in Compute Maps, with the units toggled between them too.
+
+        The vectors used to hold the dataset's own axis objects, which the
+        units toggle rescales in place: found in Å⁻¹ then shown in nm⁻¹, every
+        vector read ten times short; found in nm⁻¹ and put back, ten times
+        long. And Compute Maps read no unit factor at all.
+        """
+        import spyde.actions.vector_orientation_om as vom
+        import spyde.actions.vector_orientation_quantem as quantem
+        import spyde.torch_device as _gpu
+        from spyde.signals.diffraction_vectors import COL_KX, COL_KY
+
+        monkeypatch.setattr(_gpu, "select_device", lambda: None)
+        session = make_session()
+        try:
+            session._add_signal(_multi_disk_4d())
+            _settle(session)
+            src = next(p for p in session._plots
+                       if not p.is_navigator and p.plot_state is not None)
+            session._set_reciprocal_units(src, {"units": shown_at_find})
+            session._dispatch_toolbar_action(
+                src, "Find Diffraction Vectors",
+                {"sigma": 0.6, "kernel_radius": 3, "threshold": 0.3,
+                 "min_distance": 2, "subpixel": True},
+            )
+            assert _wait(lambda: getattr(session.signal_trees[-1],
+                                         "diffraction_vectors", None) is not None), \
+                "Find Vectors never attached diffraction_vectors"
+            vtree = session.signal_trees[-1]
+            vectors = vtree.diffraction_vectors
+            found_units = vectors.sig_axes[0].units
+            found_scale = float(vectors.sig_axes[0].scale)
+            found_values = vectors.at(0, 0)[:, [COL_KX, COL_KY]].copy()
+
+            if shown_after is not None:
+                session._set_reciprocal_units(src, {"units": shown_after})
+                _settle(session)
+            # The vectors measured what they measured.
+            assert vectors.sig_axes[0].units == found_units
+            assert float(vectors.sig_axes[0].scale) == pytest.approx(found_scale)
+            assert vectors.at(0, 0)[:, [COL_KX, COL_KY]] == pytest.approx(found_values)
+
+            vplot = _signal_plot(session, vtree)
+            vom.vom_generate_library(session, vplot, {
+                "cif_path": CIF, "accelerating_voltage": 200.0,
+                "resolution": 12.0, "minimum_intensity": 1e-4,
+            })
+            assert _wait(lambda: getattr(vtree, "_vom_wizard", None) is not None
+                         and vtree._vom_wizard.fitter is not None), \
+                "correlation plan never built"
+            wizard = vtree._vom_wizard
+            expected = {"A^-1": 1.0, "nm^-1": 0.1, "px": 0.05}[shown_at_find]
+            assert wizard.fitter.inverse_angstrom_factor == pytest.approx(expected)
+            # The fixture's farthest disk sits ~0.62 Å⁻¹ out, in any unit.
+            reach = np.hypot(*found_values.T).max() * wizard.fitter.inverse_angstrom_factor
+            assert reach == pytest.approx(0.62, abs=0.08)
+
+            # Toggled between Generate and Compute Maps: still the same.
+            session._set_reciprocal_units(
+                src, {"units": "nm^-1" if shown_at_find == "A^-1" else "A^-1"})
+            _settle(session)
+            seen = {}
+            monkeypatch.setattr(
+                quantem, "compute_vector_orientation_quantem",
+                lambda *a, **k: (seen.update(k), "RESULT")[1])
+            vom._fit_field(vtree.diffraction_vectors, wizard, {})
+            assert seen["inverse_angstrom_factor"] == pytest.approx(expected)
+        finally:
+            close_session(session)
+
+
+class TestTheVectorsKeepTheirCalibration:
+    def test_saved_and_reopened_vectors_keep_their_units(self, tmp_path):
+        """The Å⁻¹ per unit Find recorded travels with the vectors, in both
+        file formats."""
+        from spyde.signals.dense_diffraction_vectors import (
+            from_dense_signal,
+            to_dense_signal,
+        )
+        from spyde.signals.diffraction_vectors import SpyDEDiffractionVectors, _AxisLite
+
+        vectors = TestTheMatchIsBanded._vectors()
+        vectors.sig_axes = [_AxisLite(scale=1.0, offset=-32.0, size=64, units="px")] * 2
+        vectors.inverse_angstrom_per_unit = 0.05
+        path = str(tmp_path / "vectors.npz")
+        vectors.save(path)
+        assert SpyDEDiffractionVectors.load(path).inverse_angstrom_per_unit == 0.05
+        assert from_dense_signal(to_dense_signal(vectors)).inverse_angstrom_per_unit == 0.05
+
+    def test_vectors_never_hold_the_datasets_axes(self):
+        """Built from a dataset's live axes, the vectors still keep copies."""
+        import hyperspy.api as hs
+
+        from spyde.signals.diffraction_vectors import SpyDEDiffractionVectors
+
+        signal = hs.signals.Signal2D(np.zeros((8, 8), np.float32))
+        axes = signal.axes_manager.signal_axes
+        for axis in axes:
+            axis.scale, axis.units = 0.01, "A^-1"
+        vectors = TestTheMatchIsBanded._vectors()
+        rebuilt = SpyDEDiffractionVectors(
+            flat_buffer=vectors.flat_buffer, nav_offsets=vectors.nav_offsets,
+            nav_shape=vectors.nav_shape, full_nav_shape=vectors.full_nav_shape,
+            sig_shape=(8, 8), sig_axes=axes, kernel_radius_px=1.0,
+            kernel_radius_data=0.01, offsets=vectors.offsets)
+        axes[0].scale, axes[0].units = 0.1, "nm^-1"
+        assert rebuilt.sig_axes[0].scale == 0.01
+        assert rebuilt.sig_axes[0].units == "A^-1"
 
 
 class TestTheMatchIsBanded:

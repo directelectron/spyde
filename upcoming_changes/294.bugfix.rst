@@ -1,0 +1,1 @@
+Vector Orientation Mapping read diffraction vectors in the wrong units after the detector-units toggle was used (ten times too long or too short); vectors now keep the calibration they were found in.

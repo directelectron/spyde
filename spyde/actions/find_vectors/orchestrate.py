@@ -831,6 +831,7 @@ def _do_compute_vectors(
         kernel_radius_data=float(kernel_r) * sig_ax[0].scale,
         params=dict(params),
         nav_axes=nav_ax,
+        inverse_angstrom_per_unit=_inverse_angstrom_per_unit(signal),
     )
 
 
@@ -844,3 +845,14 @@ def _copy_nav_axes_to(source_signal, target_signal):
             tgt_axes[i].offset = ax.offset
             tgt_axes[i].units = ax.units
             tgt_axes[i].name = ax.name
+
+
+def _inverse_angstrom_per_unit(signal):
+    """Å⁻¹ per unit of the detector axes as they are shown now — the units
+    the found values are in — or None when they carry no calibration."""
+    from spyde.reciprocal_units import axis_unit_factor
+    try:
+        factor = axis_unit_factor(signal)
+    except Exception:
+        return None
+    return None if factor is None else float(factor)
