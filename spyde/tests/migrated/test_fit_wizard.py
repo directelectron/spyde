@@ -2103,3 +2103,45 @@ class TestTheCurvesAreAnOverlay:
             assert set(threads) == {"nav-paint"}, threads
         finally:
             session.shutdown()
+
+
+class TestTheFitFollowsTheDisplayedNode:
+    """Remove Background, then Fit: the caret drew its curves on the displayed
+    node but fitted the root, background and all; and with the caret open
+    across the switch, its stored fits described the node it had left."""
+
+    @staticmethod
+    def _remove_background(session, plot):
+        from spyde.actions.background_action import bg_apply, bg_close, bg_open
+        from spyde.tests.migrated._async import call_on_loop, quiesce
+
+        call_on_loop(session, lambda: bg_open(session, plot, {}))
+        assert quiesce(session)
+        call_on_loop(session, lambda: bg_apply(session, plot, {}))
+        assert quiesce(session)
+        call_on_loop(session, lambda: bg_close(session, plot, {}))
+
+    def test_the_fit_caret_fits_the_subtracted_node(self, window, fitted):
+        session, plot, tree, _amp = fitted
+        self._remove_background(session, plot)
+        subtracted = plot.plot_state.current_signal
+        assert subtracted is not tree.root
+        fit_open(session, plot, {})
+        assert tree._fit_wizard.signal is subtracted
+
+    def test_the_stored_fits_go_when_the_node_changes(self, window, fitted):
+        from spyde.tests.migrated._async import call_on_loop, quiesce
+
+        session, plot, tree, _amp = fitted
+        fit_open(session, plot, {})
+        fit_add_component(session, plot, {"kind": "Offset"})
+        call_on_loop(session, lambda: fit_run(session, plot, {"max_iter": 10}))
+        assert quiesce(session, timeout=120)
+        assert tree.fit_store.coverage()[0] > 0
+
+        self._remove_background(session, plot)
+        subtracted = plot.plot_state.current_signal
+        assert tree.fit_store._signal is subtracted
+        assert tree.fit_store.coverage()[0] == 0, (
+            "the old node's fits stayed in the store")
+        assert tree.fit_result is None

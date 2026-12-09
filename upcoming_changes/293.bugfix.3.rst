@@ -1,0 +1,1 @@
+Fit models that contain an EELS edge can be saved with Save Model and restored again.

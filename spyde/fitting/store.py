@@ -48,6 +48,21 @@ def _scalar_params(model) -> list:
     return out
 
 
+def _params_named(model, names) -> list | None:
+    """The model's parameters for *names* (``Component.parameter``), in that
+    order, or None if any is missing.
+
+    By name, not by position: a component can carry parameters the spec does
+    not fit — an EELS edge's ``effective_angle`` is derived from the
+    microscope — so zipping the two lists in order paired every parameter
+    after it with its neighbour's column.
+    """
+    by_name = {f"{par.component.name}.{par.name}": par
+               for par in _scalar_params(model)}
+    params = [by_name.get(name) for name in names]
+    return None if any(par is None for par in params) else params
+
+
 class FitStore:
     """Fitted parameters per navigation position, mirrored to HyperSpy's maps.
 
@@ -58,7 +73,11 @@ class FitStore:
     look wrong.
     """
 
-    def __init__(self, spec, signal):
+    def __init__(self, spec, signal, *, model_signal=None):
+        """*model_signal* is what the HyperSpy model is built on, when that is
+        not *signal* itself — a stand-in carrying parameters the dataset lacks
+        (an EELS edge's assumed angles). The model is then re-pointed at
+        *signal*, so it still stores on the dataset."""
         self.spec = spec
         self._signal = signal
         nav = self.nav_shape
@@ -83,15 +102,19 @@ class FitStore:
         # so a model HyperSpy can represent still stores on the signal as its
         # own and travels with the dataset.
         try:
-            self.model = spec.to_model(signal)
+            self.model = spec.to_model(model_signal or signal)
+            if model_signal is not None and model_signal is not signal:
+                self.model.signal = signal
         except Exception as e:
             log.info("no HyperSpy model for this spec (%s) — the fit is held "
                      "here and cannot be stored on the signal", e)
             self.model = None
 
-    def _model_params(self) -> list:
-        """The model's scalar parameters in `parameter_names()` order, or []."""
-        return _scalar_params(self.model) if self.model is not None else []
+    def _model_params(self) -> list | None:
+        """The model's parameters in `parameter_names()` order, or None."""
+        if self.model is None:
+            return None
+        return _params_named(self.model, self.spec.parameter_names())
 
     # ── geometry ──────────────────────────────────────────────────────────
     @property
@@ -263,10 +286,10 @@ class FitStore:
                 "this model has components HyperSpy cannot represent "
                 "(tabulated edges) — it cannot be stored on the signal")
         params = self._model_params()
-        if len(params) != self._n:
+        if params is None or len(params) != self._n:
             raise ValueError(
-                f"the model has {len(params)} scalar parameters but the fit "
-                f"holds {self._n} — refusing to store a mismatched pair")
+                "the model's parameters do not match the fit's — refusing to "
+                "store a mismatched pair")
         for i, par in enumerate(params):
             par.map["values"][...] = self._values[i]
             par.map["std"][...] = self._std[i]
@@ -281,30 +304,37 @@ class FitStore:
             return []
 
     @classmethod
-    def restore(cls, spec_cls, signal, name: str):
+    def restore(cls, spec_cls, signal, name: str, *, model_signal=None):
         """Load a stored model back into a (spec, store) pair.
 
         The SPEC is read from the restored model rather than kept alongside it:
         the model is the thing that was saved, so it is the thing that decides
-        what the components are.
+        what the components are. *model_signal* is as for the constructor: the
+        stored models are handed to it and the model is rebuilt there.
         """
-        model = signal.models.restore(str(name))
+        if model_signal is not None and model_signal is not signal:
+            model_signal.models._add_dictionary(
+                signal.models._models.as_dictionary())
+            model = model_signal.models.restore(str(name))
+        else:
+            model = signal.models.restore(str(name))
         spec = spec_cls.from_model(model)
-        store = cls(spec, signal)
+        store = cls(spec, signal, model_signal=model_signal)
         # `from_model` reads the CURRENT position's values; the per-position
         # maps are on the restored model, so pull them across rather than
         # refitting anything. `is_set` comes with them — without it every
         # unfitted hole in a component map would come back a confident zero.
-        src = _scalar_params(model)
-        if len(src) == store._n:
+        src = _params_named(model, spec.parameter_names())
+        if src is not None and len(src) == store._n:
             for i, par in enumerate(src):
                 store._values[i] = par.map["values"]
                 store._std[i] = par.map["std"]
             store._set[...] = np.logical_and.reduce(
                 [np.asarray(p.map["is_set"], bool) for p in src])
         else:
-            log.warning("restored model has %d parameters, the store expects "
-                        "%d — values not carried across", len(src), store._n)
+            log.warning("the restored model's parameters do not match the "
+                        "%d the store expects — values not carried across",
+                        store._n)
         return spec, store
 
     # ── the maps a user looks at ──────────────────────────────────────────

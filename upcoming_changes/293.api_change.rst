@@ -1,0 +1,1 @@
+An EELS edge now needs only the beam energy: a missing convergence or collection angle is assumed (0 and 10 mrad) for the model, shown as an editable field marked "assumed" in the Fit caret, and written into the dataset only when you type a value.

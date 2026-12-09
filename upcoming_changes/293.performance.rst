@@ -1,0 +1,1 @@
+Dragging the Remove Background window no longer lags: each step used to read the whole spectrum image and fit on the main loop (about 390 ms per step on a 64 × 64 × 1024 map, with the curve catching up 34 s after the release), and now the curve lands about 0.2 s after the release.

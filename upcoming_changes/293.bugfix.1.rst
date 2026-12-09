@@ -1,0 +1,1 @@
+The Fit caret fits the node the window displays, so after Remove Background it no longer fits the original data with the background still in it.

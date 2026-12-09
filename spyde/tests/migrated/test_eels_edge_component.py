@@ -10,8 +10,9 @@ is a test here:
 
 * it takes a constructor argument (``EELSCLEdge("O_K")``), so it is one button
   per SUBSHELL, not one for the kind;
-* it needs the microscope geometry, and the native failure without it is
-  ``AttributeError('Acquisition_instrument')`` raised from inside exspy;
+* it needs the beam energy, and the native failure without it is
+  ``AttributeError('Acquisition_instrument')`` raised from inside exspy (the
+  angles are assumed when missing);
 * it only resolves once appended to a model of a real EELS signal.
 
 Skipped wholesale without the ``eels`` extra — CI runs one job with the extras
@@ -84,32 +85,114 @@ class TestSignalGating:
         assert {e["subshell"] for e in offer["edges"]} >= {"C_K", "N_K", "O_K"}
 
 
+def _energy_only_eels():
+    """What a real acquisition often carries: the beam energy and no angles."""
+    s = _bare_eels()
+    s.metadata.set_item("Acquisition_instrument.TEM.beam_energy", 300.0)
+    return s
+
+
 class TestMicroscopeParameters:
+    """Only the beam energy blocks an edge. The angles scale the cross-section
+    — absolute quantification — and a user often cannot find them out, so a
+    missing one is assumed for the model and never written into the dataset.
+    """
+
     def test_the_synthetic_signal_has_them_all(self, eels):
         assert eels_edges.missing_microscope_parameters(eels) == []
+        assert eels_edges.assumed_angles(eels) == []
 
-    def test_missing_ones_are_named(self):
-        """Named, not counted: "set the collection angle" is actionable and
+    def test_only_the_beam_energy_is_missing(self):
+        """Named, not counted: "set the beam energy" is actionable and
         `AttributeError('Acquisition_instrument')` is not."""
-        missing = eels_edges.missing_microscope_parameters(_bare_eels())
-        assert missing == ["beam energy", "convergence angle",
-                           "collection angle"]
+        assert eels_edges.missing_microscope_parameters(_bare_eels()) == [
+            "beam energy"]
 
     def test_a_non_numeric_value_counts_as_missing(self):
         s = _bare_eels()
         s.metadata.set_item("Acquisition_instrument.TEM.beam_energy", "n/a")
         assert "beam energy" in eels_edges.missing_microscope_parameters(s)
 
-    def test_building_an_edge_without_them_raises_ours_not_exspys(self):
+    def test_building_an_edge_without_the_energy_raises_ours_not_exspys(self):
         with pytest.raises(eels_edges.MissingMicroscopeParameters) as e:
             eels_edges.edge_component_spec(_bare_eels(), "O_K")
-        assert "collection angle" in str(e.value)
-        assert e.value.missing  # the fields, for a caller that wants them
+        assert "beam energy" in str(e.value)
+        assert e.value.missing == ["beam energy"]
 
-    def test_the_offer_reports_them_instead_of_the_edges(self):
+    def test_the_offer_reports_the_energy_instead_of_the_edges(self):
         offer = eels_offer(_bare_eels())
         assert offer["eels"] is True
-        assert "collection angle" in offer["microscope_missing"]
+        assert offer["microscope_missing"] == ["beam energy"]
+
+    def test_an_edge_builds_with_the_energy_alone(self):
+        s = _energy_only_eels()
+        assert eels_edges.missing_microscope_parameters(s) == []
+        cspec = eels_edges.edge_component_spec(s, "O_K")
+        assert cspec.kind == tcomp.EELS_EDGE_KIND
+
+    def test_both_angles_are_offered_marked_when_assumed(self):
+        """Both, always: a measured angle is shown too, and a field that
+        vanished once typed into could not have its typo fixed."""
+        s = _energy_only_eels()
+        s.metadata.set_item(
+            "Acquisition_instrument.TEM.Detector.EELS.collection_angle", 25.0)
+        offer = eels_offer(s)
+        assert offer["microscope_missing"] == []
+        angles = {a["label"]: (a["value"], a["assumed"])
+                  for a in offer["microscope_angles"]}
+        assert angles == {"convergence angle": (0.0, True),
+                          "collection angle": (25.0, False)}
+
+    def test_a_zero_beam_energy_is_missing(self):
+        s = _bare_eels()
+        s.metadata.set_item("Acquisition_instrument.TEM.beam_energy", 0.0)
+        assert eels_edges.missing_microscope_parameters(s) == ["beam energy"]
+
+    @pytest.mark.parametrize("key, value", [
+        ("Acquisition_instrument.TEM.beam_energy", 0.0),
+        ("Acquisition_instrument.TEM.Detector.EELS.collection_angle", 0.0),
+        ("Acquisition_instrument.TEM.convergence_angle", -1.0),
+        ("Acquisition_instrument.TEM.convergence_angle", True),
+        ("Acquisition_instrument.TEM.convergence_angle", None),
+        ("Acquisition_instrument.TEM.convergence_angle", "abc"),
+        ("General.title", 1.0),
+    ])
+    def test_a_parameter_it_cannot_take_is_refused(self, key, value):
+        s = _energy_only_eels()
+        before = s.metadata.as_dictionary()
+        with pytest.raises(ValueError):
+            eels_edges.set_microscope_parameter(s, key, value)
+        assert s.metadata.as_dictionary() == before
+
+    def test_a_parallel_beam_is_a_convergence_angle(self):
+        s = _energy_only_eels()
+        eels_edges.set_microscope_parameter(
+            s, "Acquisition_instrument.TEM.convergence_angle", 0.0)
+        assert [a["label"] for a in eels_edges.assumed_angles(s)] == [
+            "collection angle"]
+
+    def test_the_stand_in_leaves_the_signal_alone(self):
+        s = _energy_only_eels()
+        before = s.metadata.as_dictionary()
+        stand_in = eels_edges.with_assumed_angles(s)
+        assert stand_in is not s and stand_in.data is s.data
+        assert eels_edges.assumed_angles(stand_in) == []
+        assert s.metadata.as_dictionary() == before
+
+    def test_the_assumed_angles_stay_out_of_the_dataset(self):
+        s = _energy_only_eels()
+        eels_edges.edge_component_spec(s, "O_K")
+        assert len(eels_edges.assumed_angles(s)) == 2, (
+            "building an edge wrote the assumed angles into the dataset")
+
+    def test_a_measured_angle_is_not_assumed(self):
+        s = _energy_only_eels()
+        s.metadata.set_item(
+            "Acquisition_instrument.TEM.Detector.EELS.collection_angle", 25.0)
+        assert [a["label"] for a in eels_edges.assumed_angles(s)] == [
+            "convergence angle"]
+        assert eels_edges.with_assumed_angles(s).metadata.get_item(
+            "Acquisition_instrument.TEM.Detector.EELS.collection_angle") == 25.0
 
 
 class TestAvailableEdges:
@@ -252,3 +335,198 @@ class TestAddingOneFromTheCaret:
         errors = [m for m in window["messages"] if m.get("type") == "error"]
         assert errors, "a bad subshell must be reported"
         assert list(tree.fit_spec.components) == []
+
+
+class TestFittingWithoutTheAngles:
+    """The user's case: a dataset that carries the beam energy and nothing
+    else. Asking for the angles blocked the fit, and nobody could supply them
+    without asking the facility."""
+
+    @staticmethod
+    def _open(window, signal):
+        from spyde.tests.migrated._async import call_on_loop, quiesce
+
+        session = window["window"]
+        session._add_signal(signal)
+        tree = window["signal_trees"][-1]
+        plot = next(iter(tree.signal_plots))
+        call_on_loop(session, lambda: fit_open(session, plot))
+        assert quiesce(session)
+        return session, plot, tree
+
+    @staticmethod
+    def _errors(window):
+        return [m for m in window["messages"] if m.get("type") == "error"]
+
+    @staticmethod
+    def _energy_only_si():
+        s = eels_si(nav=(2, 2), n_channels=512)
+        tem = s.metadata.Acquisition_instrument.TEM
+        del tem.convergence_angle
+        del tem.Detector.EELS.collection_angle
+        return s
+
+    def _fit(self, window, session, plot):
+        from spyde.actions.fit_action import fit_run
+        from spyde.tests.migrated._async import call_on_loop, quiesce
+
+        call_on_loop(session, lambda: fit_run(session, plot, {"max_iter": 20}))
+        assert quiesce(session, timeout=180)
+
+    def test_a_background_and_an_edge_fit_with_the_energy_alone(self, window):
+        s = self._energy_only_si()
+        assert eels_edges.missing_microscope_parameters(s) == []
+        assert len(eels_edges.assumed_angles(s)) == 2
+        session, plot, tree = self._open(window, s)
+        fit_add_component(session, plot, {"kind": "PowerLaw"})
+        fit_add_component(session, plot,
+                          {"kind": "EELSCLEdge", "element_subshell": "O_K"})
+        assert [c.kind for c in tree.fit_spec.components] == [
+            "PowerLaw", "EELSCLEdge"], self._errors(window)
+        self._fit(window, session, plot)
+        assert self._errors(window) == []
+        assert tree.fit_result is not None, "the fit never landed"
+
+    def test_a_background_only_fit_needs_no_microscope_at_all(self, window):
+        session, plot, tree = self._open(window, _bare_eels())
+        fit_add_component(session, plot, {"kind": "PowerLaw"})
+        self._fit(window, session, plot)
+        assert self._errors(window) == []
+        assert tree.fit_result is not None, "the fit never landed"
+
+    def test_a_missing_beam_energy_is_a_clear_error(self, window):
+        session, plot, tree = self._open(window, _bare_eels())
+        fit_add_component(session, plot,
+                          {"kind": "EELSCLEdge", "element_subshell": "O_K"})
+        errors = self._errors(window)
+        assert errors and "beam energy" in str(errors[-1])
+        assert list(tree.fit_spec.components) == []
+
+    def test_typing_an_angle_writes_it_into_every_node(self, window):
+        """Into the whole tree, because it describes the acquisition: a node
+        made by Remove Background keeps its own copy of the metadata, and
+        written to the root alone it would go on assuming."""
+        from spyde.actions.fit_action import fit_set_microscope
+
+        s = self._energy_only_si()
+        session, plot, tree = self._open(window, s)
+        child = s.deepcopy()
+        tree.add_node(tree.root, child, "copy")
+        key = "Acquisition_instrument.TEM.Detector.EELS.collection_angle"
+        fit_set_microscope(session, plot, {"key": key, "value": 30.0})
+        for signal in (tree.root, child):
+            assert signal.metadata.get_item(key) == 30.0
+        assert any(m.get("type") == "metadata" for m in window["messages"]), (
+            "the Metadata panel was not told")
+
+    def test_typing_an_angle_integrates_the_edges_again(self, window):
+        """The edge's cross-section is integrated at the angles; changing one
+        and keeping the old integral would leave the number on screen
+        describing nothing."""
+        import torch
+        from spyde.actions.fit_action import fit_set_microscope
+
+        session, plot, tree = self._open(window, self._energy_only_si())
+        fit_add_component(session, plot,
+                          {"kind": "EELSCLEdge", "element_subshell": "O_K"})
+        x = torch.as_tensor(tree._fit_wizard.axis())
+
+        def curve():
+            spec = tree.fit_spec
+            return tcomp.evaluate(spec, x, torch.as_tensor(
+                spec.flat_values())[None]).numpy()
+        before = curve()
+        fit_set_microscope(session, plot, {
+            "key": "Acquisition_instrument.TEM.Detector.EELS.collection_angle",
+            "value": 40.0})
+        assert self._errors(window) == []
+        assert not np.allclose(before, curve()), "the edge was not integrated again"
+
+    @pytest.mark.parametrize("value", [0.0, True, None])
+    def test_a_value_it_cannot_take_is_an_error(self, window, value):
+        from spyde.actions.fit_action import fit_set_microscope
+
+        session, plot, tree = self._open(window, self._energy_only_si())
+        key = "Acquisition_instrument.TEM.Detector.EELS.collection_angle"
+        fit_set_microscope(session, plot, {"key": key, "value": value})
+        assert self._errors(window)
+        assert tree.root.metadata.get_item(key, None) is None
+
+    def test_only_microscope_keys_can_be_written(self, window):
+        from spyde.actions.fit_action import fit_set_microscope
+
+        session, plot, tree = self._open(window, self._energy_only_si())
+        fit_set_microscope(session, plot,
+                           {"key": "General.title", "value": 1.0})
+        assert self._errors(window)
+        assert tree._fit_wizard.signal.metadata.General.title != 1.0
+
+
+class TestStoringWithAssumedAngles:
+    """A model with an edge is a real exspy model, built on a stand-in that
+    carries the assumed angles. Built on the dataset instead, exspy refused it
+    and Save Model said the model had "tabulated edges" it could not store."""
+
+    @staticmethod
+    def _signal():
+        s = eels_si(nav=(2, 2), n_channels=512)
+        tem = s.metadata.Acquisition_instrument.TEM
+        del tem.convergence_angle
+        del tem.Detector.EELS.collection_angle
+        return s
+
+    def test_save_and_restore_round_trip(self, window):
+        from spyde.actions.fit_action import fit_load_model, fit_save_model
+
+        s = self._signal()
+        session, plot, tree = TestFittingWithoutTheAngles._open(window, s)
+        fit_add_component(session, plot, {"kind": "PowerLaw"})
+        fit_add_component(session, plot,
+                          {"kind": "EELSCLEdge", "element_subshell": "O_K"})
+        fit_save_model(session, plot, {"name": "assumed"})
+        errors = [m for m in window["messages"] if m.get("type") == "error"]
+        assert errors == []
+        assert "assumed" in tree.fit_store.stored_names()
+        assert len(eels_edges.assumed_angles(tree.root)) == 2, (
+            "storing wrote the assumed angles into the dataset")
+
+        fit_load_model(session, plot, {"name": "assumed"})
+        errors = [m for m in window["messages"] if m.get("type") == "error"]
+        assert errors == []
+        assert [c.kind for c in tree.fit_spec.components] == [
+            "PowerLaw", "EELSCLEdge"]
+
+    def test_the_composition_model_stores_too(self, window):
+        from spyde.actions.fit_action import fit_from_composition, fit_save_model
+
+        s = self._signal()
+        session, plot, tree = TestFittingWithoutTheAngles._open(window, s)
+        fit_from_composition(session, plot, {"elements": ["O"]})
+        fit_save_model(session, plot, {"name": "composition"})
+        errors = [m for m in window["messages"] if m.get("type") == "error"]
+        assert errors == []
+        assert "composition" in tree.fit_store.stored_names()
+
+    def test_preparing_edges_leaves_the_metadata_alone(self):
+        from spyde.fitting import ModelSpec
+        from spyde.spectroscopy import prepare_eels_edges
+
+        s = self._signal()
+        before = s.metadata.as_dictionary()
+        cspec = eels_edges.edge_component_spec(s, "O_K")
+        prepare_eels_edges(ModelSpec(components=[cspec]), s)
+        assert s.metadata.as_dictionary() == before
+
+    def test_a_composition_model_leaves_the_metadata_alone(self):
+        from spyde.spectroscopy import model_for_composition
+
+        s = self._signal()
+        before = s.metadata.as_dictionary()
+        model_for_composition(s, ["O"])
+        assert s.metadata.as_dictionary() == before
+
+    def test_no_elements_is_reported_before_the_beam_energy(self):
+        from spyde.spectroscopy import model_for_composition
+
+        with pytest.raises(ValueError, match="no elements"):
+            model_for_composition(_bare_eels(), None)
