@@ -15,6 +15,7 @@
 import React from 'react'
 import { useWizardEvent, useWizardLifecycle } from './wizardHooks'
 import { WizardShell, NumInput, S } from './WizardShell'
+import { formatAxisRange } from '../kernel/format'
 
 interface CropAxis {
   key: string; navigate: boolean; name: string
@@ -49,9 +50,7 @@ const SLIDER_CSS = `
 function calibrated(axis: CropAxis): string {
   if (!axis.units && axis.scale === 1 && axis.offset === 0) return ''
   const value = (index: number) => axis.offset + index * axis.scale
-  const digits = Math.max(0, Math.min(4, -Math.floor(Math.log10(Math.abs(axis.scale) || 1)) + 1))
-  const text = (n: number) => n.toFixed(digits)
-  return `${text(value(axis.start))} – ${text(value(axis.stop - 1))}${axis.units ? ` ${axis.units}` : ''}`
+  return formatAxisRange(value(axis.start), value(axis.stop - 1), axis.scale, axis.units)
 }
 
 function RangeSlider({ axis, onChange }: {
