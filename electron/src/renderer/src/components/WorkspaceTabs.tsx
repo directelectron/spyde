@@ -11,6 +11,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { useSpyDE, workspaceOf, type Workspace } from '../kernel/SpyDEContext'
+import { WORKSPACE_STRIP_HEIGHT } from './layoutMetrics'
 
 export function WorkspaceTabs() {
   const { state, newWorkspace, switchWorkspace, renameWorkspace, closeWorkspace } = useSpyDE()
@@ -161,9 +162,6 @@ function CloseConfirm({ workspace, windows, onCancel, onConfirm }: {
   )
 }
 
-/** The strip's height; the MDI area below gives up exactly this much. */
-export const WORKSPACE_STRIP_HEIGHT = 22
-
 // Folder tabs. The tab in front is the color of the window area it opens onto
 // (#11111b) and has no bottom edge, so it joins the area; it stands out by
 // being taller, in front, and carrying the brightest label, with no accent
@@ -205,18 +203,25 @@ const styles: Record<string, React.CSSProperties> = {
   },
   name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   count: {
-    fontSize: 10, lineHeight: '12px', padding: '0 4px', borderRadius: 6,
+    fontSize: 10, lineHeight: '11px', padding: '0 4px', borderRadius: 6,
     background: '#2a2a3c', color: '#7f849c', flexShrink: 0,
   },
   countActive: { background: '#313244', color: '#cdd6f4' },
+  // The ✕ and + draw small but click big: transparent padding grows each hit
+  // area, and an equal negative margin keeps the layout at the drawn size, so
+  // the strip does not grow. The ✕ is 14 px drawn, 20 px to click; the + is
+  // 20x18 drawn, 26x22 (the strip's full height) to click.
   close: {
-    width: 14, height: 14, padding: 0, border: 'none', borderRadius: 4,
+    boxSizing: 'content-box', width: 14, height: 14, padding: 3, margin: -3,
+    border: 'none', borderRadius: 4,
     background: 'transparent', color: 'inherit', cursor: 'pointer',
     fontSize: 12, lineHeight: '12px', flexShrink: 0, opacity: 0.7,
   },
   add: {
-    alignSelf: 'center', marginLeft: 6, zIndex: 60,
-    width: 20, height: 18, padding: 0, border: 'none', borderRadius: 5,
+    alignSelf: 'center', zIndex: 60,
+    boxSizing: 'content-box', width: 20, height: 18, padding: '2px 3px',
+    margin: '-2px -3px -2px 3px',
+    border: 'none', borderRadius: 5,
     background: 'transparent', color: '#7f849c', cursor: 'pointer',
     fontSize: 14, lineHeight: '16px', flexShrink: 0,
   },

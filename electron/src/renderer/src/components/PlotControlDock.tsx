@@ -15,6 +15,7 @@ import { useKeyedDebounce } from './wizardHooks'
 import { CompositionPanel } from './CompositionPanel'
 import { MetadataPanel } from './MetadataPanel'
 import { Dropdown } from './Dropdown'
+import { DOCK_SECTION_PADDING } from './layoutMetrics'
 
 // Dropdown options are {value,label}; the colormap list is shared app-wide.
 const CMAP_OPTS = COLORMAPS.map((c) => ({ value: c, label: c }))
@@ -1025,7 +1026,7 @@ const styles: Record<string, React.CSSProperties> = {
           flexDirection: 'column' },
   empty: { padding: 12, fontSize: 11, color: '#6c7086' },
   section: {
-    padding: '5px 10px', flexShrink: 0,
+    padding: DOCK_SECTION_PADDING, flexShrink: 0,
     borderBottom: '1px solid #1e1e2e',
     display: 'flex', flexDirection: 'column', gap: 3,
   },
