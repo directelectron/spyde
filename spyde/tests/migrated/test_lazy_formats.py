@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 
 from spyde.backend._session_files import (
-    SELF_DESCRIBING_EXTS, SUPPORTED_EXTS, FileLoaderMixin,
+    DATASET_EXTS, SELF_DESCRIBING_EXTS, SUPPORTED_EXTS, FileLoaderMixin,
 )
 
 DATA = Path(__file__).parent / "data" / "lazy_formats"
@@ -102,12 +102,32 @@ def _merlin(tmp_path):
     return next(tmp_path.glob("003_*.mib"))
 
 
+def _edax_patterns(tmp_path, extension, dtype):
+    """An EDAX pattern file, version 1 (no grid in the header), beside the
+    orientation file that gives its 6 x 5 grid."""
+    from spyde.external.rsciio_edax._grid import ScanGrid
+    from spyde.tests.migrated.test_ebsd_files import write_ang, write_up
+    path = write_up(tmp_path / f"scan{extension}", _frames((30, 32, 32), dtype))
+    write_ang(tmp_path / "scan.ang", ScanGrid(6, 5, 5, 1.0, 1.0))
+    return path
+
+
+def _up1(tmp_path):
+    return _edax_patterns(tmp_path, ".up1", np.uint8)
+
+
+def _up2(tmp_path):
+    return _edax_patterns(tmp_path, ".up2", np.uint16)
+
+
 #: (builder, file whose bytes hold the pixels — the .raw beside a .rpl)
 ON_DISK = {
     ".blo": (_blockfile, None),
     ".rpl": (_ripple, ".raw"),
     ".dm4": (_digital_micrograph, None),
     ".mib": (_merlin, None),
+    ".up1": (_up1, None),
+    ".up2": (_up2, None),
 }
 
 
@@ -172,10 +192,10 @@ class TestTheListIsLazy:
     def test_every_listed_extension_is_covered_here_or_was_before(self):
         """A new extension must come with a laziness test. The original seven
         have their own suites (test_zspy_load, test_csb_reader, the MRC and
-        TIFF loaders)."""
+        TIFF loaders). Orientation files are not datasets (test_ebsd_files)."""
         tested = set(ON_DISK) | {".dm3", ".emd"}
         original = {".hspy", ".zspy", ".mrc", ".tif", ".tiff", ".de5", ".csb"}
-        assert set(SUPPORTED_EXTS) <= tested | original
+        assert set(DATASET_EXTS) <= tested | original
 
 
 class TestTheSelfDescribingOnesSkipThePrompt:

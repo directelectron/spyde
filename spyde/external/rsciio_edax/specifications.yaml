@@ -1,0 +1,9 @@
+name: "EDAX_UP"
+name_aliases: ["EDAX_binary", "UP2"]
+description: "EDAX TSL's binary EBSD pattern files: .up1 (8-bit) and .up2
+  (16-bit) patterns after a short header, on a square or hexagonal scan grid."
+full_support: False
+file_extensions: ["up1", "up2", "UP1", "UP2"]
+default_extension: 1
+writes: False
+non_uniform_axis: False

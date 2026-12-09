@@ -26,6 +26,9 @@ from spyde.backend.error_details import emit_error
 
 log = logging.getLogger(__name__)
 
+#: EDAX's EBSD pattern files, 8-bit and 16-bit.
+EDAX_PATTERN_EXTS = (".up1", ".up2")
+
 # Every extension here opens through ``load_aligned`` as a LAZY signal, so a
 # format belongs on this list only if its reader leaves the data on disk when
 # asked to be lazy: a memory map or an HDF5/zarr dataset read per chunk. Several
@@ -38,14 +41,25 @@ log = logging.getLogger(__name__)
 # Ambiguous extensions (``.h5``, EMPAD's ``.xml``) are left out because several
 # readers claim them, and ``.npy`` because it carries no navigation axes, so a
 # 4-D array would open with no navigator. ``test_lazy_formats.py`` pins both halves.
-SUPPORTED_EXTS = (
+# EDAX's EBSD patterns are read by SpyDE's own RosettaSciIO plugin
+# (``spyde.external.rsciio_edax``), memory-mapped per block like an MRC.
+DATASET_EXTS = (
     ".hspy", ".zspy", ".mrc", ".tif", ".tiff", ".de5", ".csb",
     ".dm3", ".dm4",          # Gatan DigitalMicrograph
     ".emd",                  # Velox (incl. EDS spectrum images) and Berkeley EMD
     ".mib",                  # Quantum Detectors Merlin (beside its .hdr)
     ".blo",                  # NanoMegas / ASTAR blockfile
     ".rpl",                  # Ripple header (beside its .raw)
+    *EDAX_PATTERN_EXTS,
 )
+
+#: Orientation files are not datasets: small text tables, read whole, that
+#: open as an orientation-map window (``actions.orientation_file``). Anything
+#: that stacks, aligns or reads files as data takes ``DATASET_EXTS``.
+ORIENTATION_EXTS = (".ang", ".ctf")
+
+#: What File > Open accepts.
+SUPPORTED_EXTS = DATASET_EXTS + ORIENTATION_EXTS
 
 #: Formats that store their own navigation shape and calibration, so the
 #: open-time scan-shape prompt has nothing to ask. The rest (``.mrc``,
@@ -259,8 +273,10 @@ class FileLoaderMixin:
         large = (os.path.isdir(path) or _dataset_size_bytes(path) >= 1e9)
         name = os.path.basename(path)
         hint = " (first open of a large file can take a while)" if large else ""
-        ipc.emit({"type": "loading", "busy": True, "text": f"Reading {name}…{hint}"})
-        emit_status(f"Reading {name}…{hint}")
+        # An orientation file is a text table, parsed whole: the slow part.
+        what = "orientations from " if ext in ORIENTATION_EXTS else ""
+        ipc.emit({"type": "loading", "busy": True, "text": f"Reading {what}{name}…{hint}"})
+        emit_status(f"Reading {what}{name}…{hint}")
         threading.Thread(
             target=self.bound_to_workspace(self._load_file_thread),
             args=(path,),
@@ -481,6 +497,13 @@ class FileLoaderMixin:
             # the wrong format and the alignment is computed against it.
             from spyde.backend.heavy_imports import ensure_heavy_imports
             ensure_heavy_imports()
+            if _path_ext(path) in ORIENTATION_EXTS:
+                from spyde.actions.orientation_file import open_orientation_file
+                open_orientation_file(self, path)
+                ipc.emit({"type": "loading", "busy": False, "text": ""})
+                self._add_recent(path)
+                ipc.emit({"type": "recent_files", "paths": self._recent_files[:20]})
+                return
             # `load_aligned` IS the load-then-reload; whole-signal chunks are
             # not this call site's business to remember.
             signal = self.load_aligned(path)
@@ -506,6 +529,7 @@ class FileLoaderMixin:
             # scan grid is ambiguous.
             if (len(signal) == 1
                     and not self._is_self_describing(path)
+                    and not self._has_scan_grid(path, signal[0])
                     and self._wants_nav_prompt(signal[0])):
                 self._prompt_nav_shape(signal[0], path)
                 return
@@ -531,6 +555,14 @@ class FileLoaderMixin:
         """True for formats that store full axes (shape + calibration), so the
         scan-shape prompt is skipped. See ``SELF_DESCRIBING_EXTS``."""
         return _path_ext(path) in SELF_DESCRIBING_EXTS
+
+    @staticmethod
+    def _has_scan_grid(path: str, sig: BaseSignal) -> bool:
+        """True for an EDAX pattern file whose grid was found — in its own
+        header or in the orientation file beside it — so there is nothing to
+        ask. One that opened as a flat stack still gets the prompt."""
+        return (_path_ext(path) in EDAX_PATTERN_EXTS
+                and sig.axes_manager.navigation_dimension == 2)
 
     # Axis names identifying a MOVIE / sequential-stack leading axis (NOT a
     # foldable spatial scan): a TIME axis (DE-MRC non-scanning movies →
@@ -711,7 +743,7 @@ class FileLoaderMixin:
             emit_error("Load Stack needs at least two files.")
             return
         bad = [p for p in paths
-               if _path_ext(p) not in SUPPORTED_EXTS
+               if _path_ext(p) not in DATASET_EXTS
                or not _is_supported_dataset_path(p)]
         if bad:
             emit_error(f"Cannot stack — missing/unsupported: "

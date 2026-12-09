@@ -516,3 +516,136 @@ class VectorOrientationResult:
     def ipf_color_map(self, direction: str = "z") -> np.ndarray:
         """(ny, nx, 3) uint8 IPF color map of the best orientation per position."""
         return self.to_orientation_map().ipf_color_map(direction)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Orientation files (EDAX .ang, Oxford/Bruker .ctf)
+# ─────────────────────────────────────────────────────────────────────────
+
+#: The quality columns of an orientation file, by the name orix gives each,
+#: and the label each is shown under, in the order they are shown.
+QUALITY_COLUMNS = (
+    ("ci", "CI"), ("iq", "IQ"), ("fit", "Fit"),
+    ("MAD", "MAD"), ("BC", "BC"), ("BS", "BS"),
+)
+
+
+@dataclass
+class OrientationFile:
+    """What an orientation file holds, on a square grid."""
+
+    orientation_map: SpyDEOrientationMap
+    #: ``(rows, columns)`` int16 — index into ``orientation_map.phases``; -1
+    #: where the file has no indexed point.
+    phase_index: np.ndarray
+    #: A data-free signal whose navigation axes are the grid, in the file's
+    #: step and units (:func:`grid_signal`).
+    grid: object
+    #: ``[(label, (rows, columns) float32)]`` — NaN where nothing was measured.
+    quality: list = field(default_factory=list)
+    hexagonal: bool = False
+
+
+def grid_signal(shape, steps, units: str, title: str = ""):
+    """A data-free signal whose navigation axes are a ``(rows, columns)``
+    grid at ``(x, y)`` *steps*, so a map drawn over it reads in the file's
+    units with a scale bar."""
+    import hyperspy.api as hs
+
+    signal = hs.signals.BaseSignal(np.zeros(shape, np.uint8)).T
+    for axis, name, step in zip(signal.axes_manager.navigation_axes, ("x", "y"), steps):
+        axis.scale, axis.units, axis.name = float(step), units, name
+    signal.metadata.General.title = title
+    return signal
+
+
+def _orientation_file_index(path, crystal_map):
+    """``(index, steps, hexagonal)``: for each square-grid point the index of
+    the file's point shown there (-1 for none), and the grid's ``(x, y)``
+    step. A hexagonal scan is resampled exactly as its pattern file is
+    (:func:`spyde.external.rsciio_edax._grid.hexagonal_square_index`)."""
+    from spyde.external.rsciio_edax._grid import (
+        hexagonal_square_index, read_grid, square_grid_index,
+    )
+
+    recorded = read_grid(path)
+    x = np.asarray(crystal_map.x, float)
+    y = crystal_map.y
+    y = np.zeros_like(x) if y is None else np.asarray(y, float)
+    if recorded is not None and recorded.hexagonal:
+        if recorded.n_points != len(x):
+            raise ValueError(f"its header gives a hexagonal grid of {recorded.n_points} "
+                             f"points, but it holds {len(x)}")
+        index = hexagonal_square_index(recorded.rows, recorded.columns_odd,
+                                       recorded.columns_even)
+        return index, (recorded.x_step, recorded.x_step), True
+    x_step = recorded.x_step if recorded is not None else float(crystal_map.dx)
+    y_step = recorded.y_step if recorded is not None else float(crystal_map.dy)
+    return square_grid_index(x, y, x_step, y_step), (x_step, y_step), False
+
+
+def read_orientation_file(path: str) -> OrientationFile:
+    """Read an ``.ang`` or ``.ctf`` onto a square grid.
+
+    The phases are the header's, each colored by its point group's Laue
+    group like every orientation map. The Euler angles are taken as written:
+    EDAX's maps colored this way match OIM's own IPF exports."""
+    import os
+
+    from orix import io as orix_io
+    from orix.quaternion import Rotation
+
+    try:
+        crystal_map = orix_io.load(path)
+    except Exception as e:
+        raise ValueError(f"could not read its orientation table ({e})") from e
+
+    index, steps, hexagonal = _orientation_file_index(path, crystal_map)
+    measured = index >= 0
+    take = np.where(measured, index, 0)
+    rows, columns = index.shape
+
+    phases, phase_of_id = [], {}
+    for phase_id, phase in crystal_map.phases:
+        if int(phase_id) < 0:
+            continue
+        point_group = phase.point_group
+        phase_of_id[int(phase_id)] = len(phases)
+        phases.append({"name": str(phase.name or f"phase {phase_id}"),
+                       "point_group": point_group.name if point_group is not None else "1"})
+    if not phases:
+        raise ValueError("the file names no phase")
+    ids = np.asarray(crystal_map.phase_id, int)
+    phase_per_point = np.array([phase_of_id.get(int(i), -1) for i in ids], np.int16)
+    phase_index = np.where(measured, phase_per_point[take], -1).astype(np.int16)
+
+    quats = np.asarray(crystal_map.rotations.data, np.float32)[take]
+    quats = quats.reshape(rows, columns, 1, 4)
+    quats[~measured] = Rotation.identity().data.astype(np.float32)
+
+    quality = []
+    for column, label in QUALITY_COLUMNS:
+        values = crystal_map.prop.get(column)
+        if values is None:
+            continue
+        values = np.asarray(values, np.float32)
+        if values.size == 0 or np.all(values == values[0]):
+            continue                  # a constant column draws a blank chip
+        quality.append((label, np.where(measured, values[take], np.nan).astype(np.float32)))
+
+    title = os.path.splitext(os.path.basename(path))[0]
+    grid = grid_signal((rows, columns), steps, str(crystal_map.scan_unit or "um"), title)
+    confidence = next((m for label, m in quality if label == "CI"), None)
+    corr = (np.nan_to_num(confidence) if confidence is not None
+            else (phase_index >= 0).astype(np.float32))
+    orientation_map = SpyDEOrientationMap(
+        quats=quats,
+        corr=corr.reshape(rows, columns, 1).astype(np.float32),
+        phase_idx=phase_index.reshape(rows, columns, 1),
+        mirror=np.ones((rows, columns, 1), np.int8),
+        phases=phases,
+        nav_axes=list(grid.axes_manager.navigation_axes),
+        params={"action": "Open orientation file", "file": os.path.basename(path),
+                "hexagonal_grid": hexagonal},
+    )
+    return OrientationFile(orientation_map, phase_index, grid, quality, hexagonal)

@@ -362,3 +362,44 @@ def finish_result_tree(session, tree, *, primary, primary_label: str | None = No
                 emit_view_figure(wid, m, lbl, kind="2d", cmap=cmap,
                                  levels=view_levels.get(lbl), axes=axes,
                                  value_label=value_labels.get(lbl, ""))
+
+
+def add_map_views(session, tree, views: Sequence[tuple[str, Any]], *,
+                  source_signal=None) -> None:
+    """Add finished scalar maps to a result window that already has chips:
+    each ``(label, 2-D array)`` of *views* as a child node and a chip, after
+    the chips already there (an IPF window's X/Y/Z projections).
+
+    :func:`finish_result_tree` does the same for a window's first views, and
+    registering them there would replace those chips. *source_signal* gives
+    the maps its spatial calibration (:func:`copy_navigation_calibration`)."""
+    import hyperspy.api as hs
+
+    from spyde.actions.views import emit_view_figure, register_views
+
+    views = [(label, np.nan_to_num(np.asarray(m, np.float32))) for label, m in views]
+    if not views:
+        return
+    title = tree.root.metadata.get_item("General.title", "Orientation")
+    for label, m in views:
+        try:
+            child = hs.signals.Signal2D(m.copy())
+            child.metadata.General.title = f"{title} {label}"
+            copy_navigation_calibration(source_signal, child)
+            tree.add_node(tree.root, child, label)
+            tree.update_plot_states(child)
+        except Exception as e:
+            log.debug("adding view node %r failed: %s", label, e)
+    try:
+        session._reemit_signal_tree(tree)
+    except Exception as e:
+        log.debug("re-emitting the result tree failed: %s", e)
+
+    signal_plot = next(iter(getattr(tree, "signal_plots", []) or []), None)
+    window_id = getattr(signal_plot, "window_id", None)
+    if window_id is None:
+        return
+    axes = navigation_extent(source_signal, views[0][1].shape) if source_signal else None
+    register_views(window_id, views, append=True, axes=axes)
+    for label, m in views:
+        emit_view_figure(window_id, m, label, kind="2d", axes=axes)

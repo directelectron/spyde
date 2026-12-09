@@ -48,7 +48,7 @@ from spyde.backend.error_details import emit_error
 from spyde.signals.multiangle import MULTIANGLE_METADATA
 
 from spyde.backend._session_files import (
-    SUPPORTED_EXTS, _is_supported_dataset_path, _path_ext, nav_chunk_edge,
+    DATASET_EXTS, _is_supported_dataset_path, _path_ext, nav_chunk_edge,
 )
 
 log = logging.getLogger(__name__)
@@ -308,7 +308,7 @@ class MultiAngleLoaderMixin:
                 f"{len(azimuths)} azimuths.")
             return
         unreadable = [path for path in paths
-                      if _path_ext(path) not in SUPPORTED_EXTS
+                      if _path_ext(path) not in DATASET_EXTS
                       or not _is_supported_dataset_path(path)]
         if unreadable:
             emit_error(

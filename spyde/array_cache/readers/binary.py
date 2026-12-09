@@ -171,3 +171,51 @@ class BinaryReader:
             self.close()
         except Exception:
             pass
+
+
+def find_hexagonal_source(data) -> dict | None:
+    """The kwargs of an EDAX hexagonal scan's block reader
+    (:func:`spyde.external.rsciio_edax._api.read_hexagonal_frames`) when
+    ``data`` IS that layer's output, else None — gated on the name and the
+    shape exactly as :func:`find_memmap_source` is, for the same reason."""
+    name = getattr(data, "name", None)
+    graph = getattr(data, "dask", None)
+    if graph is None or not isinstance(name, str) \
+            or not name.startswith("read_hexagonal_frames"):
+        return None
+    try:
+        layer = graph.layers[name]
+        kwargs = getattr(layer[next(iter(layer))], "kwargs", None)
+        if not kwargs:
+            return None
+        from spyde.external.rsciio_edax._grid import hexagonal_square_index
+        index = hexagonal_square_index(int(kwargs["rows"]), int(kwargs["columns_odd"]),
+                                       int(kwargs["columns_even"]))
+        shape = tuple(index.shape) + tuple(int(v) for v in kwargs["frame_shape"])
+        if tuple(int(v) for v in data.shape) != shape \
+                or np.dtype(kwargs["pattern_dtype"]) != data.dtype:
+            return None
+        return {"file": kwargs["file"], "dtypes": kwargs["pattern_dtype"],
+                "offset": kwargs["offset"],
+                "shape": (int(kwargs["n_frames"]),) + tuple(kwargs["frame_shape"]),
+                "order": "C", "frame_index": index}
+    except Exception:
+        return None
+
+
+class IndexedBinaryReader(BinaryReader):
+    """A :class:`BinaryReader` over a file whose frames are shown on a grid
+    of a different layout: ``frame_index`` maps each grid position to the
+    frame in the file (a hexagonal EBSD scan seen on a square grid)."""
+
+    def __init__(self, signal, data, memmap_kwargs: dict):
+        super().__init__(signal, data, memmap_kwargs)
+        self._frame_index = memmap_kwargs["frame_index"]
+
+    def _flat_nav_index(self, indices: tuple[int, ...]) -> int:
+        return int(self._frame_index[tuple(int(i) for i in indices)])
+
+    def read_frame(self, indices: tuple[int, ...]) -> np.ndarray:
+        if self._fast_path:
+            return super().read_frame(indices)
+        return np.array(self._memmap[self._flat_nav_index(indices)])

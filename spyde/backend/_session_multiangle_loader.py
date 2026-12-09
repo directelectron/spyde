@@ -108,7 +108,7 @@ from spyde.backend.error_details import emit_error
 
 from spyde.actions.lifecycle import bump_generation, is_current, run_on_worker
 from spyde.backend._session_files import (
-    SUPPORTED_EXTS, _dataset_size_bytes, _is_supported_dataset_path, _path_ext,
+    DATASET_EXTS, _dataset_size_bytes, _is_supported_dataset_path, _path_ext,
 )
 from spyde.backend._session_multiangle import (
     _check_members, compose_multiangle_tree,
@@ -1038,7 +1038,7 @@ def _probe_member(session, member: LoaderMember, reader_options: dict,
     # still say what the user meant. What was measured inside them does not.
     member.forget_corners()
 
-    if _path_ext(path) not in SUPPORTED_EXTS or not _is_supported_dataset_path(path):
+    if _path_ext(path) not in DATASET_EXTS or not _is_supported_dataset_path(path):
         member.load_error = "missing, or not a supported dataset"
         return
 

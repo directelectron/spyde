@@ -4,7 +4,8 @@ nav_read.py._reader_for). Tries the more specific/faster kinds first, falling
 back to the universal one:
 
   1. binary (memmap_distributed-backed) — fastest, only applies to a base
-     signal whose reader used rosettasciio's memmap_distributed utility.
+     signal whose reader used rosettasciio's memmap_distributed utility; and
+     its indexed twin for an EDAX hexagonal scan shown on a square grid.
   2/3. source_array (zarr+blosc / HDF5, and any other da.from_array-wrapped
      file-backed source) — reads the one frame straight from the store,
      touching only the storage chunks that hold it.
@@ -24,7 +25,9 @@ from __future__ import annotations
 
 import logging
 
-from .readers.binary import BinaryReader, find_memmap_source
+from .readers.binary import (
+    BinaryReader, IndexedBinaryReader, find_hexagonal_source, find_memmap_source,
+)
 from .readers.local_transform import LocalTransformReader
 from .readers.source_array import SourceArrayReader, find_source_array
 
@@ -48,6 +51,16 @@ def resolve_reader(signal, data, block_cache=None):
             log.warning(
                 "BinaryReader matched but would not build; falling back to a "
                 "slower reader for this signal.", exc_info=True,
+            )
+
+    kwargs = find_hexagonal_source(data)
+    if kwargs is not None:
+        try:
+            return IndexedBinaryReader(signal, data, kwargs)
+        except Exception:
+            log.warning(
+                "IndexedBinaryReader matched but would not build; falling back to "
+                "a slower reader for this signal.", exc_info=True,
             )
 
     source = find_source_array(data)

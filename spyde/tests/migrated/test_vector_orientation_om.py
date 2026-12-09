@@ -478,7 +478,9 @@ class TestThePhaseMapAndItsChips:
     def test_a_matched_position_is_coloured_by_its_phase(self):
         """The matcher reports no residual; a position with a correlation is
         fitted. Keyed on the residual alone, every position was grey."""
-        from spyde.actions.vector_orientation_om import phase_map_rgb, _PHASE_COLORS, _UNFIT_COLOR
+        from spyde.actions.orientation_phases import (
+            PHASE_COLORS as _PHASE_COLORS, UNFIT_COLOR as _UNFIT_COLOR, phase_map_rgb,
+        )
         result = self._result([[0, 1], [1, 0]], [[0.9, 0.8], [0.0, 0.7]])
         rgb = phase_map_rgb(result)
         assert tuple(rgb[0, 0]) == _PHASE_COLORS[0]
@@ -486,7 +488,7 @@ class TestThePhaseMapAndItsChips:
         assert tuple(rgb[1, 0]) == _UNFIT_COLOR, "no correlation, no phase"
 
     def test_each_phase_gets_its_own_map(self):
-        from spyde.actions.vector_orientation_om import phase_views, _UNFIT_COLOR
+        from spyde.actions.orientation_phases import UNFIT_COLOR as _UNFIT_COLOR, phase_views
         result = self._result([[0, 1], [1, 0]], [[0.9, 0.8], [0.0, 0.7]])
         ipf = np.full((2, 2, 3), 200, np.uint8)
         views = dict(phase_views(result, ipf))
@@ -497,7 +499,7 @@ class TestThePhaseMapAndItsChips:
         assert tuple(views["Nb"][1, 0]) == _UNFIT_COLOR, "unfit is nobody's"
 
     def test_one_phase_has_no_chips(self):
-        from spyde.actions.vector_orientation_om import phase_views
+        from spyde.actions.orientation_phases import phase_views
         result = self._result([[0, 0]], [[0.9, 0.8]])
         result.phases_meta = result.phases_meta[:1]
         assert phase_views(result, np.zeros((1, 2, 3), np.uint8)) == []
