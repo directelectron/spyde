@@ -158,6 +158,40 @@ test('the matched pattern lands on the measured peaks and follows the crosshair'
     .toBeGreaterThan(30)
   await page.screenshot({ path: join(SHOTS, '03-refine-readout.png') })
 
+  // ── the second crystal, on and off ───────────────────────────────────────
+  // Off, the readout line is not shown. On, the crosshair's fit looks for one
+  // and says what it found — never "off", which is what it says when the
+  // fit did not look. Its spots are cyan, drawn only when one was found;
+  // whatever cyan the other windows hold stays as it was.
+  const cyan = () => countColorPixels(page, 'cyan')
+  await expect(page.getByTestId('vom-second-readout')).toHaveCount(0)
+  const cyanOff = await cyan()
+  // The toggle is a Run setting; the readout is on Refine.
+  await page.getByTestId('vom-tab-Run').click()
+  await page.getByTestId('vom-second-crystal').check()
+  await page.getByTestId('vom-tab-Refine').click()
+  await expect(page.getByTestId('vom-second-readout'))
+    .toHaveText(/^2nd: (none|\S+ \d+%)/, { timeout: 120_000 })
+  const second = (await page.getByTestId('vom-second-readout').textContent()) ?? ''
+  console.log('second crystal at rest:', second)
+  if (second.startsWith('2nd: none')) {
+    await page.waitForTimeout(2000)
+    expect(await cyan(), 'cyan spots drawn with no second crystal').toBe(cyanOff)
+  } else {
+    await expect.poll(cyan, {
+      timeout: 60_000, message: 'a second crystal was reported but not drawn',
+    }).toBeGreaterThan(cyanOff)
+  }
+  await raise()
+  await page.screenshot({ path: join(SHOTS, '03b-second-crystal-on.png') })
+  await page.getByTestId('vom-tab-Run').click()
+  await page.getByTestId('vom-second-crystal').uncheck()
+  await page.getByTestId('vom-tab-Refine').click()
+  await expect(page.getByTestId('vom-second-readout')).toHaveCount(0)
+  await expect.poll(cyan, {
+    timeout: 60_000, message: 'the second crystal stayed drawn after it was turned off',
+  }).toBe(cyanOff)
+
   // ── it must follow the navigator ─────────────────────────────────────────
   // The SOURCE navigator, not the vectors one. The overlay is a child of the
   // source tree's root (that is the tree carrying diffraction_vectors), so it

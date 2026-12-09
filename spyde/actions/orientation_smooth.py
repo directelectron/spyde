@@ -61,6 +61,10 @@ def smooth_orientation_field(result, threshold_deg: float = GRAIN_THRESHOLD_DEG,
                                       "smooth_orientations": True,
                                       "grain_threshold_deg": float(threshold_deg)})
     out.raw_quats = np.asarray(result.quats)
+    if out.second_crystal is not None:
+        # Its angle to the first crystal is to the first as it is now shown.
+        from spyde.actions.vector_second_crystal import remeasure
+        out.second_crystal = remeasure(out.second_crystal, out)
     for name in ("reliability", "provenance"):
         if getattr(result, name, None) is not None:
             setattr(out, name, getattr(result, name))

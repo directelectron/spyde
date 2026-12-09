@@ -29,6 +29,7 @@ from spyde.actions.pattern_distortion import (
     within_bounds,
 )
 from spyde.device_lock import accelerator_lock
+from spyde.signals.orientation_map import phase_to_dict
 from spyde.signals.orientation_map import VectorOrientationResult
 from spyde.signals.diffraction_vectors import COL_KX, COL_KY, COL_INTENSITY
 
@@ -164,6 +165,20 @@ class PeaksAdapter:
         row, column = index
         return self._cells[row * self.shape[1] + column]
 
+    @classmethod
+    def from_cells(cls, shape, metadata, cells) -> "PeaksAdapter":
+        """An adapter over ready ``(N, 3)`` qx/qy/intensity arrays, one per
+        position of *shape* in C order."""
+        out = object.__new__(cls)
+        out.shape = tuple(shape)
+        out.metadata = dict(metadata or {})
+        out._cells = [_Cell(np.asarray(cell, dtype=np.float64)) for cell in cells]
+        return out
+
+    def cells(self) -> list:
+        """Each position's ``(N, 3)`` array, C order."""
+        return [cell.array for cell in self._cells]
+
     def transformed(self, matrix) -> "PeaksAdapter":
         """A copy with every peak position multiplied by the ``(2, 2)``
         *matrix* — a calibration correction, applied to the peaks rather
@@ -285,14 +300,14 @@ DISTORTION_PASSES = 4
 # Strain
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _pairings(orientation_map, match: int = 0,
+def pairings(orientation_map, match: int = 0,
                pair_distance: Optional[float] = None,
                sigma_excitation: Optional[float] = None,
                device: str = "cpu", chunk: int = 2048, taper: bool = True):
     """The fitted orientation's simulated peaks paired with the measured ones,
     a chunk of positions at a time.
 
-    Yields ``(start, stop, simulated, target, weight, paired)``: per position the
+    Yields ``(start, stop, simulated, target, weight, paired, nearest)``: per position the
     simulated reflections ``(B, G, 2)``, the measured peak nearest each
     ``(B, G, 2)``, and the pair's weight ``(B, G)`` — the measured intensity,
     tapered to zero at the pairing distance (unless *taper* is off), and zero
@@ -354,7 +369,7 @@ def _pairings(orientation_map, match: int = 0,
             weight = weight * (1 - nearest_distance / delta).clamp_min(0)
         target = torch.gather(
             measured[start:stop], 1, nearest[..., None].expand(-1, -1, 2))
-        yield start, stop, simulated, target, weight, paired
+        yield start, stop, simulated, target, weight, paired, nearest
 
 
 def reciprocal_affine(orientation_map, match: int = 0,
@@ -379,7 +394,7 @@ def reciprocal_affine(orientation_map, match: int = 0,
                         device=torch.device(device))
     pair_count = torch.zeros(positions, dtype=torch.long, device=torch.device(device))
 
-    for start, stop, simulated, target, weight, paired in _pairings(
+    for start, stop, simulated, target, weight, paired, _nearest in pairings(
             orientation_map, match=match, pair_distance=pair_distance,
             sigma_excitation=sigma_excitation, device=device, chunk=chunk):
         # A = (sum w q_meas q_simᵀ)(sum w q_sim q_simᵀ)⁻¹
@@ -436,7 +451,7 @@ def pattern_distortion(orientation_maps, position_weights,
             np.asarray(position_weight, float).reshape(-1), dtype=torch.float64,
             device=torch.device(device))
         m1, m2, radial = np.zeros((2, 2)), np.zeros((2, 2)), np.zeros(2)
-        for start, stop, simulated, target, weight, _paired in _pairings(
+        for start, stop, simulated, target, weight, _paired, _nearest in pairings(
                 orientation_map, pair_distance=pair_distance,
                 sigma_excitation=sigma_excitation, device=device, taper=False):
             weight = weight * position_weight[start:stop, None]
@@ -1313,6 +1328,7 @@ def compute_vector_orientation_quantem(
         params: Optional[dict] = None,
         on_band=None, band_rows: int = BAND_ROWS, ramp: bool = True,
         stage=None, calibration: Optional[np.ndarray] = None,
+        after_fit=None,
         ) -> Optional[VectorOrientationResult]:
     """Orientation, phase and strain for every position, by correlation match.
 
@@ -1321,6 +1337,13 @@ def compute_vector_orientation_quantem(
     apply. With ``params["solve_distortion"]`` (the default) the pattern's
     elliptical distortion is then solved from the fit, corrected, and the
     field refitted; ``result.distortion_solve`` says what was found.
+
+    ``after_fit(maps, peaks, context)``, when given, runs once the first fit
+    and the distortion solve are done, before strain, and returns an
+    :class:`AfterFit` (or None when stopped): orientations, phases and strain
+    refitted at some positions, and fields to set on the result. A second
+    crystal is fitted that way (``vector_second_crystal``) without this
+    module knowing what it is.
 
     One plan per phase, each matched and refined over the whole scan and then
     combined per position on the correlation — see :func:`combine_phases` for
@@ -1406,7 +1429,7 @@ def compute_vector_orientation_quantem(
             # The refit costs another match and refinement of every position.
             total_units += 2 * max(1, len(phases)) * total
             fitted = peaks.transformed(correction @ prior)
-        if not _match_and_refine(
+        if not match_and_refine(
                 maps, fitted, rows, columns, band_rows, ramp, on_band, device,
                 pair_distance, sigma_excitation, rescue_passes,
                 _stage, _advance, _stopped, total,
@@ -1439,6 +1462,20 @@ def compute_vector_orientation_quantem(
             break
         correction = candidate
 
+    after = None
+    if after_fit is not None:
+        def _grow(units):
+            nonlocal total_units
+            total_units += int(units)
+
+        after = after_fit(maps, fitted, FitContext(
+            device=device, pair_distance=pair_distance,
+            sigma_excitation=sigma_excitation, band_rows=band_rows, ramp=ramp,
+            stage=_stage, advance=_advance, stopped=_stopped, total=total,
+            grow=_grow, phases_meta=[phase_to_dict(p) for p in phases]))
+        if after is None:
+            return None
+
     strains = []
     for index, orientation_map in enumerate(maps):
         if _stopped():
@@ -1452,7 +1489,6 @@ def compute_vector_orientation_quantem(
 
     if _stopped():
         return None
-    from spyde.signals.orientation_map import phase_to_dict
 
     result = combine_phases(maps, [phase_to_dict(p) for p in phases],
                             strains=strains, params=dict(params or {}))
@@ -1460,9 +1496,64 @@ def compute_vector_orientation_quantem(
         DistortionSolve(correction=correction, prior=prior, passes=passes_log,
                         converged=converged, plausible=plausible, rejected=rejected)
         if solve_distortion else None)
+    if after is not None:
+        _merge_refit(result, after, phases, device, pair_distance, sigma_excitation)
     if progress is not None:
         progress(total_units, total_units)
     return result
+
+
+@dataclass
+class FitContext:
+    """What a whole-field fit hands an ``after_fit`` hook: its settings and
+    its stage, progress and stop plumbing."""
+
+    device: str
+    pair_distance: Optional[float]
+    sigma_excitation: Optional[float]
+    band_rows: int
+    ramp: bool
+    stage: object
+    advance: object
+    stopped: object
+    total: int
+    grow: object
+    phases_meta: list
+
+
+@dataclass
+class AfterFit:
+    """What an ``after_fit`` hook returns: maps refitted at
+    ``refit_positions`` (``(ny, nx)`` bool), whose orientation, phase and
+    strain replace the first fit's there — its correlation, reliability and
+    peak count stay those of the fit to every spot — and ``fields`` to set on
+    the result."""
+
+    refit_maps: Optional[list]
+    refit_positions: Optional[np.ndarray]
+    fields: dict
+
+
+def _merge_refit(result, after: AfterFit, phases, device, pair_distance,
+                 sigma_excitation) -> None:
+    import torch
+
+    positions = after.refit_positions
+    if after.refit_maps and positions is not None and np.asarray(positions).any():
+        strains = []
+        for orientation_map in after.refit_maps:
+            with accelerator_lock(torch.device(device)):
+                strain, _pairs = strain_from_orientation_map(
+                    orientation_map, device=device, pair_distance=pair_distance,
+                    sigma_excitation=sigma_excitation)
+            strains.append(strain)
+        refit = combine_phases(after.refit_maps, [phase_to_dict(p) for p in phases],
+                               strains=strains)
+        mask = np.asarray(positions, bool)
+        for name in ("quats", "phase_idx", "theta", "strain"):
+            getattr(result, name)[mask] = getattr(refit, name)[mask]
+    for name, value in after.fields.items():
+        setattr(result, name, value)
 
 
 def _winner_weights(maps) -> list:
@@ -1496,9 +1587,10 @@ def _pass_summary(maps, solved: "PatternDistortion") -> dict:
     }
 
 
-def _match_and_refine(maps, peaks, rows, columns, band_rows, ramp, on_band,
+def match_and_refine(maps, peaks, rows, columns, band_rows, ramp, on_band,
                       device, pair_distance, sigma_excitation, rescue_passes,
-                      stage, advance, stopped, total, refit=None) -> bool:
+                      stage, advance, stopped, total, refit=None,
+                      rescue: bool = True) -> bool:
     """Match every position against each phase's plan a band at a time, then
     refine the reassembled field. False when stopped.
 
@@ -1538,6 +1630,9 @@ def _match_and_refine(maps, peaks, rows, columns, band_rows, ramp, on_band,
             # no pass count; the batched override does.
             passes = ({"rescue_passes": rescue_passes}
                       if isinstance(orientation_map, GpuRefineOrientationMap) else {})
+            if not rescue:
+                # A second crystal need not continue into its neighbours.
+                passes = {"neighbor_rescue": False}
             orientation_map.refine_orientations(
                 progress_bar=False, pair_distance=pair_distance,
                 sigma_excitation=sigma_excitation, **passes)
@@ -1583,6 +1678,12 @@ class SinglePatternFit:
     #: leaves out raises ``residual`` on a fit that is right; this is the
     #: number that says whether the bright spots sit on the template.
     strong_residual: float = float("nan")
+    #: The second crystal under the crosshair (see
+    #: :mod:`spyde.actions.vector_second_crystal`), its spots in the frame the
+    #: overlay draws in; None when it was not looked for or too few spots were
+    #: left to try one. ``second_tried`` tells those two apart.
+    second: Optional[object] = None
+    second_tried: bool = False
 
 
 class SinglePatternFitter:
@@ -1617,13 +1718,19 @@ class SinglePatternFitter:
     #: fitted, so the preview fits what Compute Maps fitted. Replaced, never
     #: mutated.
     correction = np.eye(2)
-
     def __init__(self, crystals, peaks, energy_ev: float, k_max: float,
                  angle_step_zone_axis_deg: float = 1.0,
                  angle_step_in_plane_deg: float = 5.0,
                  device: str = "cpu", min_peaks: int = 5,
                  convention: str = "conjugate",
-                 inverse_angstrom_factor: float = 1.0, **plan_kwargs):
+                 inverse_angstrom_factor: float = 1.0,
+                 second_crystal: bool = False, phases_meta: Optional[list] = None,
+                 **plan_kwargs):
+        #: Whether the crosshair looks for a second crystal in the spots the
+        #: first leaves (``vector_second_crystal.fit_with_second``).
+        self.second_crystal = bool(second_crystal)
+        #: The phases' names and point groups, library order.
+        self.phases_meta = list(phases_meta or [])
         self.min_peaks = int(min_peaks)
         self.convention = convention
         self.device = device
@@ -1792,18 +1899,31 @@ class SinglePatternFitter:
         ``rows`` is the ``(N, 6)`` flat-buffer slice the overlay already holds,
         in the detector's own units; the conversion to Å⁻¹ happens here.
         """
-        import torch
-
-        if inverse_angstrom_factor is None:
-            inverse_angstrom_factor = self.inverse_angstrom_factor
         # Once: the run's adoption can replace it from another thread mid-fit.
         correction = np.asarray(self.correction, dtype=np.float64)
-        measured_peaks = _rows_to_peaks(rows, inverse_angstrom_factor)
-        measured_peaks[:, :2] = measured_peaks[:, :2] @ correction.T
-        peaks = _OnePosition(measured_peaks, metadata=self._metadata)
+        peaks = self.measured(rows, inverse_angstrom_factor, correction)
         if peaks.peak_counts[0] < self.min_peaks:
             return None
+        best = self.match(peaks)
+        if best is None:
+            return None
+        correlation, phase_index, orientation_map = best
+        return self.describe(orientation_map, peaks, correction, correlation, phase_index,
+                             float(orientation_map.reliability[0, 0]))
 
+    def measured(self, rows, inverse_angstrom_factor=None, correction=None) -> "_OnePosition":
+        """One position's rows as the matcher reads them: Å⁻¹, corrected."""
+        if inverse_angstrom_factor is None:
+            inverse_angstrom_factor = self.inverse_angstrom_factor
+        if correction is None:
+            correction = np.asarray(self.correction, dtype=np.float64)
+        measured_peaks = _rows_to_peaks(rows, inverse_angstrom_factor)
+        measured_peaks[:, :2] = measured_peaks[:, :2] @ correction.T
+        return _OnePosition(measured_peaks, metadata=self._metadata)
+
+    def match(self, peaks):
+        """``(correlation, phase_index, map)`` of the best phase for *peaks*
+        (one position), or None when nothing matched."""
         best = None
         for index, orientation_map in enumerate(self._maps):
             orientation_map.peaks = peaks
@@ -1825,9 +1945,15 @@ class SinglePatternFitter:
             correlation = float(orientation_map.corr[0, 0, 0])
             if best is None or correlation > best[0]:
                 best = (correlation, index, orientation_map)
-        correlation, phase_index, orientation_map = best
-        if not np.isfinite(correlation) or correlation <= 0:
+        if best is None or not np.isfinite(best[0]) or best[0] <= 0:
             return None
+        return best
+
+    def describe(self, orientation_map, peaks, correction, correlation: float,
+                 phase_index: int, reliability: float) -> SinglePatternFit:
+        """The fit *orientation_map* holds for one position, as the overlay
+        draws it and the readout reports it."""
+        import torch
 
         with accelerator_lock(orientation_map.device):
             affine, pairs = reciprocal_affine(
@@ -1880,7 +2006,7 @@ class SinglePatternFitter:
                 orientation_map.quats[0, 0, 0].cpu().numpy(), self.convention),
             phase_index=phase_index,
             correlation=correlation,
-            reliability=float(orientation_map.reliability[0, 0]),
+            reliability=reliability,
             strain=np.asarray(strain, np.float32),
             spots=drawn,
             intensities=intensity.cpu().numpy().astype(np.float32),

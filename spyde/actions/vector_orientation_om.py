@@ -32,6 +32,8 @@ from spyde.actions.vector_orientation_display import (
     phase_legend_key,
     pin_note,
     quality_views,
+    second_crystal_views,
+    second_legend_key,
     strain_note,
 )
 from spyde.pattern_calibration import (
@@ -49,6 +51,7 @@ DEFAULTS = dict(
     minimum_intensity=1e-4,
     smooth=False,
     solve_distortion=True,
+    second_crystal=False,
     rescue_passes=3,
     smooth_orientations=False,
     grain_threshold_deg=5.0,
@@ -129,6 +132,14 @@ class VomWizard(WizardController):
         "solve_distortion": {
             "name": "Solve elliptical distortion", "type": "bool", "default": True,
             "tab": "Run",
+        },
+        # A beam crossing an interface, an overlapping grain or a twin
+        # records two crystals; the spots the first leaves are matched again,
+        # over every phase, and a second crystal kept only where it beats the
+        # same spots at random azimuths (vector_second_crystal).
+        "second_crystal": {
+            "name": "Fit a second crystal (overlaps, interfaces, twins)",
+            "type": "bool", "default": False, "tab": "Run",
         },
         # How many times the neighbour rescue runs over the field: a position
         # whose orientation disagrees with all its neighbours is re-fitted
@@ -253,6 +264,7 @@ def vom_generate_library(session, plot, payload) -> None:
     resolution = float(payload.get("resolution", DEFAULTS["resolution"]))
     in_plane = float(payload.get("in_plane_resolution", DEFAULTS["in_plane_resolution"]))
     min_int = float(payload.get("minimum_intensity", DEFAULTS["minimum_intensity"]))
+    second_crystal = bool(payload.get("second_crystal", DEFAULTS["second_crystal"]))
     emit_status("Vector Orientation: generating template library…")
     # Warm the CUDA autograd engine on this (dispatch) thread so the batched GPU
     # field fit below — run on the worker thread — is safe (no-op on MPS/CPU).
@@ -308,6 +320,7 @@ def vom_generate_library(session, plot, payload) -> None:
                 from spyde.actions.vector_orientation_quantem import (
                     PeaksAdapter, SinglePatternFitter, phase_to_crystal,
                 )
+                from spyde.signals.orientation_map import phase_to_dict
                 from spyde.actions.vector_overlay import (
                     attach_quantem_orientation_overlay,
                 )
@@ -317,7 +330,9 @@ def vom_generate_library(session, plot, payload) -> None:
                     energy_ev=float(voltage) * 1e3, k_max=float(recip_r),
                     inverse_angstrom_factor=factor,
                     angle_step_zone_axis_deg=float(resolution),
-                    angle_step_in_plane_deg=float(in_plane))
+                    angle_step_in_plane_deg=float(in_plane),
+                    second_crystal=second_crystal,
+                    phases_meta=[phase_to_dict(p) for p in phases])
                 # The dataset's stored correction, which the peak finder
                 # did not apply, so the preview fits what Run will.
                 fitter.correction = stored_correction(vecs, tree)
@@ -550,6 +565,19 @@ def _emit_vom_fit(window_id, fit, phase_names=()) -> None:
     index = getattr(fit, "phase_index", None)
     if index is not None and 0 <= int(index) < len(phase_names):
         message["phase"] = str(phase_names[int(index)])
+    second = getattr(fit, "second", None)
+    message["second_tried"] = bool(getattr(fit, "second_tried", False))
+    if second is not None and second.accepted:
+        message["second"] = {
+            "phase": (str(phase_names[second.phase_index])
+                      if 0 <= second.phase_index < len(phase_names) else "?"),
+            "fraction": _number(second.fraction),
+            # None across phases: an angle between two lattices means nothing.
+            "misorientation": _number(second.misorientation_deg),
+            "twin": bool(second.twin),
+        }
+    else:
+        message["second"] = None
     # Only the correlation matcher has these; they are the discriminability the
     # pose fit never offered.
     for name in ("correlation", "reliability"):
@@ -572,7 +600,12 @@ def vom_refine(session, plot, payload) -> None:
     pattern on the overlay and streams the new readout via ``_emit_vom_fit``."""
     src, tree = _src_plot_tree(session, plot)
     wiz = getattr(tree, "_vom_wizard", None) if tree is not None else None
-    if wiz is None or wiz.overlay is None:
+    if wiz is None:
+        return
+    # Before anything that returns: the crosshair's next fit reads it.
+    if payload.get("second_crystal") is not None and wiz.fitter is not None:
+        wiz.fitter.second_crystal = bool(payload["second_crystal"])
+    if wiz.overlay is None:
         return
     params = {}
     for key in REFINE_KEYS:
@@ -621,6 +654,9 @@ def vom_run(session, plot, payload) -> None:
         payload.get("rescue_passes", DEFAULTS["rescue_passes"]))
     fit_params["solve_distortion"] = bool(
         payload.get("solve_distortion", DEFAULTS["solve_distortion"]))
+    fit_params["second_crystal"] = bool(
+        payload.get("second_crystal", DEFAULTS["second_crystal"]))
+    wiz.fitter.second_crystal = fit_params["second_crystal"]
     smooth_orientations = bool(payload.get("smooth_orientations",
                                            DEFAULTS["smooth_orientations"]))
     grain_threshold = float(payload.get("grain_threshold_deg",
@@ -860,6 +896,10 @@ def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
         # so the map reads them the way the preview did. The wizard used to
         # keep its own copy, which Generate never set.
         factor = float(wiz.fitter.inverse_angstrom_factor)
+        after_fit = None
+        if params.get("second_crystal"):
+            from spyde.actions import vector_second_crystal
+            after_fit = vector_second_crystal.after_fit
         emit_status(f"Vector Orientation: fitting on {device_name} "
                     f"({total} patterns)…")
         return compute_vector_orientation_quantem(
@@ -871,7 +911,7 @@ def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
                 wiz, "in_plane_resolution", DEFAULTS["in_plane_resolution"])),
             device=device_name, progress=_progress, stage=_stage,
             stopped_flag=stopped_flag, params=params, on_band=on_band,
-            calibration=stored_correction(vecs, tree))
+            calibration=stored_correction(vecs, tree), after_fit=after_fit)
     finally:
         if tree is not None and hasattr(tree, "unregister_cancel"):
             tree.unregister_cancel(flag=stopped_flag)
@@ -991,6 +1031,24 @@ def _add_phase_chips(tree, src, result, ipf_rgb) -> None:
     for label, image, levels in quality:
         emit_view_figure(window_id, image, label, kind="2d", cmap="viridis",
                          levels=levels, axes=axes, value_label=label.lower())
+
+    # The second crystal, beside the first's maps: which one it is, its
+    # orientation, how much of the pattern it carries and how it sits to
+    # the first.
+    rgb_views, scalar_views = second_crystal_views(result)
+    if rgb_views:
+        units = {label: "intensity share" if "fraction" in label else "degrees"
+                 for label, _, _ in scalar_views}
+        register_views(window_id, rgb_views + [(label, image) for label, image, _ in scalar_views],
+                       append=True, axes=axes, value_labels=units)
+        legend = second_legend_key(result)
+        for label, image in rgb_views:
+            emit_view_figure(window_id, image, label, kind="2d", axes=axes,
+                             key=legend if label == "2nd crystal" else None,
+                             key_hover_only=False)
+        for label, image, levels in scalar_views:
+            emit_view_figure(window_id, image, label, kind="2d", cmap="viridis",
+                             levels=levels, axes=axes, value_label=units[label])
 
 
 def _build_result_windows(session, src, result, *, smooth=False,
