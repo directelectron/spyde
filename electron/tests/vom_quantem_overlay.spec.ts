@@ -132,11 +132,12 @@ test('the matched pattern lands on the measured peaks and follows the crosshair'
     .toContainText(/εxx/, { timeout: 60_000 })
   const readout = await page.getByTestId('vom-strain-readout').textContent()
   console.log('readout at rest:', readout)
-  const matchedResidual = Number(
-    /matched resid=([0-9.]+)/.exec(readout ?? '')?.[1] ?? NaN)
-  const matched = Number(/matched=([0-9]+)/.exec(readout ?? '')?.[1] ?? NaN)
+  // Read off its own line: the readout's lines run together as text.
+  const spots = (await page.getByTestId('vom-fit-spots').textContent()) ?? ''
+  const matchedResidual = Number(/matched, off by ([0-9.]+)/.exec(spots)?.[1] ?? NaN)
+  const matched = Number(/^([0-9]+) matched/.exec(spots)?.[1] ?? NaN)
   // Judged on the peaks the fit pairs with a simulated reflection, not on the
-  // median over every detected peak (the readout's plain "resid"). The neural
+  // median over every detected peak, nor on the strong ones. The neural
   // calibration chooses a background sigma of 4 on this scan, and at 4 the
   // detector finds 132 peaks here against 73 at the uncalibrated 12. The 90
   // left unpaired are weaker reflections the simulation leaves out, 28 of

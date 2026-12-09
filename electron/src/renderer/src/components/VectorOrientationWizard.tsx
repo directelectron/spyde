@@ -243,7 +243,8 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
               <div data-testid="vom-fit-quality">
                 <b>{fit.phase ?? '—'}</b>{`  ·  correlation ${num(fit.correlation)}  ·  reliability ${num(fit.reliability)}`}
               </div>
-              <div>{`strong spots off by ${num(fit.strong_residual, 3)} Å⁻¹  ·  ${fit.matched ?? 0} matched`}</div>
+              <div data-testid="vom-fit-spots">{`${fit.matched ?? 0} matched, off by ${num(fit.matched_residual, 3)}  ·  `
+                + `strong spots off by ${num(fit.strong_residual, 3)} Å⁻¹`}</div>
               <div>{fit.exx == null
                 ? 'Strain: — (one row of spots; strain needs two directions)'
                 : `εxx ${pct(fit.exx)}  εyy ${pct(fit.eyy)}  εxy ${pct(fit.exy)}`}</div>
