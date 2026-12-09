@@ -55,10 +55,11 @@ SUPPORTED_EXTS = (
 SELF_DESCRIBING_EXTS = (".zspy", ".zarr", ".hspy", ".dm3", ".dm4", ".emd",
                         ".blo", ".rpl")
 
-# Extensions whose "file" is actually a DIRECTORY (a Zarr store). `.zspy` (and a
-# bare `.zarr`) is a nested-group folder, not a single file — so `os.path.isfile`
-# is False and `os.path.getsize` raises on it. Treat these as a present dataset
-# when the directory exists.
+# Extensions whose dataset is a Zarr STORE: a nested-group folder as SpyDE
+# writes it, or one zip file holding the store, the form a data repository
+# serves. For the folder `os.path.isfile` is False and `os.path.getsize` raises,
+# so these are a present dataset when the folder exists or the zip holds a
+# store (see `_zip_store_root`). A zipped store opens but is never written to.
 _DIR_DATASET_EXTS = (".zspy", ".zarr")
 
 
@@ -117,13 +118,71 @@ def _is_supported_dataset_path(path: str) -> bool:
     """True if ``path`` is a loadable dataset — a regular file, OR a directory
     store (`.zspy`/`.zarr`). A plain `os.path.isfile` wrongly rejects the latter.
 
-    A `.zspy`/`.zarr` can also be one zip file holding the store, which is how
-    a Zarr dataset travels (a data repository download is one). The Open
-    dialog offers it among the files, so it has to load as one too."""
+    A `.zspy` can also be one zip file holding the store, which is how a Zarr
+    dataset travels (a data repository download is one). The Open dialog
+    offers it among the files, so it has to load as one too."""
     ext = _path_ext(path)
     if ext in _DIR_DATASET_EXTS:
-        return os.path.isdir(path) or zipfile.is_zipfile(path)
+        return os.path.isdir(path) or _zip_store_root(path) is not None
     return os.path.isfile(path)
+
+
+def _zip_store_root(path: str) -> str | None:
+    """Where the Zarr store sits inside the zip file ``path``: ``""`` at the
+    root, the folder's name when the store is one folder down, or None when
+    ``path`` is not a zip file or holds no store.
+
+    A store zipped from outside its folder (Windows' "Send to > Compressed
+    folder", a "download all" archive) keeps that folder as a prefix on every
+    entry, ``name.zspy/.zgroup`` and so on. The reader opens it with that
+    prefix as the group path."""
+    if not os.path.isfile(path) or not zipfile.is_zipfile(path):
+        return None
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return None
+    if ".zgroup" in names:
+        return ""
+    folders = sorted(name[:-len("/.zgroup")] for name in names
+                     if name.endswith("/.zgroup") and name.count("/") == 1)
+    return folders[0] if len(folders) == 1 else None
+
+
+def _unopenable_reason(path: str) -> str:
+    """Why ``path``, which `_is_supported_dataset_path` rejected, cannot open."""
+    name = os.path.basename(path)
+    ext = _path_ext(path)
+    if ext not in _DIR_DATASET_EXTS:
+        return f"File not found: {path}"
+    if not os.path.exists(path):
+        return f"Not found: {path}"
+    if zipfile.is_zipfile(path):
+        return (f"{name} is a zip file but holds no {ext} store: there is no "
+                f".zgroup at its top or in one folder there. Unzip it and open "
+                f"the folder that holds the .zgroup.")
+    return (f"{name} is neither a folder nor a zip file, so it is not a {ext} "
+            f"store.")
+
+
+def _read_only_store_reason(path: str) -> str | None:
+    """Why a save to ``path`` would fail before it starts, or None.
+
+    A Zarr store is written as a folder, and the writer refuses a path that is
+    already a file. A zipped `.zspy` is the case that meets this: it opens, so
+    Save offers its own name back. The save is refused rather than written
+    elsewhere, a sibling folder the user did not name, or over the zip, which
+    the open dataset may still be reading."""
+    ext = _path_ext(path)
+    if ext not in _DIR_DATASET_EXTS or not os.path.isfile(path):
+        return None
+    name = os.path.basename(path)
+    if zipfile.is_zipfile(path):
+        return (f"Cannot save over {name}: a zipped {ext} is read-only. "
+                f"Save to a new name.")
+    return (f"Cannot save over {name}: it is a file, and a {ext} is saved as a "
+            f"folder. Save to a new name.")
 
 
 def _dataset_size_bytes(path: str) -> float:
@@ -239,15 +298,14 @@ class FileLoaderMixin:
     def open_file(self, path: str) -> None:
         """Load a HyperSpy-compatible file and open it in the MDI.
 
-        ``path`` may be a regular file OR a directory store (``.zspy``/``.zarr``,
-        which are Zarr nested-group folders, not single files)."""
+        ``path`` may be a regular file OR a ``.zspy`` Zarr store: a
+        nested-group folder, or one zip file holding the store."""
         ext = _path_ext(path)
         if ext not in SUPPORTED_EXTS:
             emit_error(f"Unsupported file type: {ext}")
             return
         if not _is_supported_dataset_path(path):
-            kind = "Folder" if ext in _DIR_DATASET_EXTS else "File"
-            emit_error(f"{kind} not found: {path}")
+            emit_error(_unopenable_reason(path))
             return
 
         # A large file's lazy load is a one-time cold-cache disk read (reading the
@@ -328,6 +386,12 @@ class FileLoaderMixin:
         harness movie silently got the balanced-cube chunking and every
         navigator sum and frame read on it paid the 5x above.
         """
+        # A zipped store one folder down opens at that folder (the reader
+        # passes `path` on to zarr as the group's path).
+        store_root = (_zip_store_root(path) if _path_ext(path) in _DIR_DATASET_EXTS
+                      else None)
+        if store_root:
+            kw.setdefault("path", store_root)
         sig = hs.load(path, lazy=True, **kw)
         first = sig[0] if isinstance(sig, list) else sig
         ch = cls._signal_spanning_chunks(first)
@@ -1109,6 +1173,10 @@ class FileLoaderMixin:
         _WRITABLE_EXTS = (".zspy", ".hspy", ".zarr", ".tif", ".tiff")
         if _path_ext(path) not in _WRITABLE_EXTS:
             path = path + ".zspy"
+        refusal = _read_only_store_reason(path)
+        if refusal is not None:
+            emit_error(refusal)
+            return
 
         name = os.path.basename(path)
         # Saving a lazy multi-GB dataset to Zarr is a real compute (it reads the

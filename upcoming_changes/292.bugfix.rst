@@ -1,0 +1,1 @@
+A .zspy that is a single zip file, the form a data repository serves, was reported "Folder not found" instead of opening.

@@ -132,6 +132,32 @@ class TestTheListIsLazy:
         build, _ = ON_DISK[ext]
         _assert_whole_frame_chunks(_load(build(tmp_path)))
 
+    def test_a_zipped_zspy_is_read_from_disk(self, tmp_path):
+        """The zero-the-file check, adapted to a zip. Zeroing wipes the
+        member headers too, so a reader that goes back to the file fails on
+        them (``BadZipFile``) rather than returning zeros; either outcome
+        means the pixels were not read at open. The fixture is checked on its
+        own load: a frame read before zeroing would sit in the zip handle's
+        read buffer, and a small file would be answered from it."""
+        import hyperspy.api as hs
+        import zarr
+        path = tmp_path / "scan.zspy"
+        store = zarr.storage.ZipStore(str(path), mode="w")
+        hs.signals.Signal2D(_frames((6, 5, 32, 32), np.uint16)).save(store)
+        store.close()
+        assert np.any(_first_frame(_load(path))), "the fixture's first frame is blank"
+
+        signal = _load(path)
+        assert hasattr(signal.data, "dask"), ".zspy (zip) did not open lazily"
+        _zero_file(path)
+        try:
+            frame = _first_frame(signal)
+        except zipfile.BadZipFile:
+            return
+        assert not np.any(frame), (
+            ".zspy (zip): the frame still has its old pixels after the file was "
+            "zeroed, so the reader read the whole file at open")
+
     def test_emd_wraps_the_stored_dataset_not_a_copy(self, tmp_path):
         """The upstream EMD reader reads the whole dataset even when lazy;
         spyde.external's patch hands dask the HDF5 dataset itself."""
