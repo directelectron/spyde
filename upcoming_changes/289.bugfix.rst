@@ -1,0 +1,1 @@
+On a laptop-height window (1280x680) the Plot Control dock overflowed and cut off its Navigator Selector section; a thinner workspace bar and tighter dock sections made it fit again.

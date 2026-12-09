@@ -11,6 +11,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { useSpyDE, workspaceOf, type Workspace } from '../kernel/SpyDEContext'
+import { WORKSPACE_STRIP_HEIGHT } from './layoutMetrics'
 
 export function WorkspaceTabs() {
   const { state, newWorkspace, switchWorkspace, renameWorkspace, closeWorkspace } = useSpyDE()
@@ -161,9 +162,6 @@ function CloseConfirm({ workspace, windows, onCancel, onConfirm }: {
   )
 }
 
-/** The strip's height; the MDI area below gives up exactly this much. */
-export const WORKSPACE_STRIP_HEIGHT = 30
-
 // Folder tabs. The tab in front is the color of the window area it opens onto
 // (#11111b) and has no bottom edge, so it joins the area; it stands out by
 // being taller, in front, and carrying the brightest label, with no accent
@@ -186,42 +184,49 @@ const styles: Record<string, React.CSSProperties> = {
   tab: {
     position: 'relative', boxSizing: 'border-box',
     display: 'flex', alignItems: 'center', gap: 5,
-    height: 24, minWidth: 64, maxWidth: 176, flex: '0 1 auto',
-    marginLeft: -6, padding: '0 6px 0 12px',
-    borderRadius: '7px 7px 0 0',
+    height: 18, minWidth: 64, maxWidth: 176, flex: '0 1 auto',
+    marginLeft: -6, padding: '0 5px 0 10px',
+    borderRadius: '6px 6px 0 0',
     // Longhands only: React clears a whole side when a longhand set in one
     // state is dropped in the next, which left inactive tabs with no edges.
     borderStyle: 'solid', borderWidth: '1px 1px 1px 1px',
     borderColor: '#2a2a3c #2a2a3c #313244 #2a2a3c',
     background: '#181825', color: '#6c7086',
-    fontSize: 12, cursor: 'pointer', userSelect: 'none',
+    fontSize: 11, cursor: 'pointer', userSelect: 'none',
   },
   tabFirst: { marginLeft: 0 },
   tabActive: {
-    height: 27, zIndex: 50,
+    height: 21, zIndex: 50,
     borderWidth: '1px 1px 0 1px',
     borderColor: '#313244 #313244 transparent #313244',
     background: '#11111b', color: '#cdd6f4',
   },
   name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   count: {
-    fontSize: 10, lineHeight: '14px', padding: '0 5px', borderRadius: 7,
+    fontSize: 10, lineHeight: '11px', padding: '0 4px', borderRadius: 6,
     background: '#2a2a3c', color: '#7f849c', flexShrink: 0,
   },
   countActive: { background: '#313244', color: '#cdd6f4' },
+  // The ✕ and + draw small but click big: transparent padding grows each hit
+  // area, and an equal negative margin keeps the layout at the drawn size, so
+  // the strip does not grow. The ✕ is 14 px drawn, 20 px to click; the + is
+  // 20x18 drawn, 26x22 (the strip's full height) to click.
   close: {
-    width: 16, height: 16, padding: 0, border: 'none', borderRadius: 4,
+    boxSizing: 'content-box', width: 14, height: 14, padding: 3, margin: -3,
+    border: 'none', borderRadius: 4,
     background: 'transparent', color: 'inherit', cursor: 'pointer',
-    fontSize: 13, lineHeight: '14px', flexShrink: 0, opacity: 0.7,
+    fontSize: 12, lineHeight: '12px', flexShrink: 0, opacity: 0.7,
   },
   add: {
-    alignSelf: 'center', marginLeft: 6, zIndex: 60,
-    width: 24, height: 22, padding: 0, border: 'none', borderRadius: 6,
+    alignSelf: 'center', zIndex: 60,
+    boxSizing: 'content-box', width: 20, height: 18, padding: '2px 3px',
+    margin: '-2px -3px -2px 3px',
+    border: 'none', borderRadius: 5,
     background: 'transparent', color: '#7f849c', cursor: 'pointer',
-    fontSize: 16, lineHeight: '20px', flexShrink: 0,
+    fontSize: 14, lineHeight: '16px', flexShrink: 0,
   },
   input: {
-    width: 110, height: 18, fontSize: 12, color: '#cdd6f4',
+    width: 110, height: 15, fontSize: 11, color: '#cdd6f4',
     background: '#11111b', border: '1px solid #585b70', borderRadius: 4,
     padding: '0 4px', outline: 'none',
   },

@@ -14,6 +14,7 @@
 import { test, expect, Page } from '@playwright/test'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
+import { WORKSPACE_STRIP_HEIGHT } from '../src/renderer/src/components/layoutMetrics'
 const { launchApp, backendAction } = require('./_harness.cjs')
 
 const SHOTS = process.env.SPYDE_WORKSPACE_SHOTS || join(__dirname, '..', 'workspaces_shots')
@@ -88,7 +89,7 @@ test('workspaces keep their data, console and windows apart', async () => {
     expect(strip.y).toBeCloseTo(appBar.y + appBar.height, 0)
     expect(strip.x).toBe(0)
     expect(strip.width).toBe(viewport)
-    expect(strip.height).toBe(30)
+    expect(strip.height).toBe(WORKSPACE_STRIP_HEIGHT)
     expect(area.y).toBeGreaterThanOrEqual(strip.y + strip.height - 0.5)
 
     // ── Workspace 1: a 2-D image ──────────────────────────────────────────

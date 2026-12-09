@@ -24,6 +24,7 @@ import React from 'react'
 import type { ChunkInfo, MetadataDict, MetadataInfo } from '../kernel/SpyDEContext'
 import { CaretBox } from './CaretBox'
 import { ChunkViewer } from './ChunkViewer'
+import { DOCK_SECTION_PADDING } from './layoutMetrics'
 
 /** Rendered by the chip strip rather than as a field grid. */
 const DATASET = 'Dataset'
@@ -302,7 +303,7 @@ const S: Record<string, React.CSSProperties> = {
     // is never clipped mid-group; past that the dock as a whole scrolls, which
     // is the worse of the two.
     flex: '0 1 auto', minHeight: 112, overflowY: 'auto',
-    padding: '6px 10px', borderBottom: '1px solid #1e1e2e',
+    padding: DOCK_SECTION_PADDING, borderBottom: '1px solid #1e1e2e',
   },
   strip: { display: 'flex', flexWrap: 'wrap', gap: 3, marginBottom: 6 },
   chip: {

@@ -18,6 +18,7 @@ import type { Composition } from '../kernel/SpyDEContext'
 import { useSpyDE } from '../kernel/SpyDEContext'
 import { PeriodicTable, PhaseMark, newPhaseId, structureName, structureTone } from './PeriodicTable'
 import { PhaseViewerCard, type PhaseSetupChange } from './PhaseViewerCard'
+import { DOCK_SECTION_PADDING } from './layoutMetrics'
 
 interface Props {
   activeId: number | null
@@ -57,7 +58,7 @@ export function CompositionPanel({ activeId, composition, sendAction }: Props) {
 
   return (
     <div ref={sectionRef} style={S.section} data-testid="composition-section">
-      <div style={S.head}>
+      <div style={phases.length ? S.headOverPhases : S.head}>
         <span style={S.label}>Composition</span>
         {/* The empty state rides ON the header row rather than costing a line of
             its own — it says nothing an inline note can't. */}
@@ -164,9 +165,15 @@ const S: Record<string, React.CSSProperties> = {
   // Metrics track PlotControlDock's `section`/`label` — this panel renders inline
   // among that dock's sections, so it has to compress with them.
   section: {
-    padding: '6px 10px', borderTop: '1px solid #1e1e2e', flexShrink: 0,
+    padding: DOCK_SECTION_PADDING, borderTop: '1px solid #1e1e2e', flexShrink: 0,
   },
-  head: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, marginBottom: 4 },
+  // With no phases the header row is the whole section, so it carries no
+  // margin; the 4 px under it is spent only when phase rows follow.
+  head: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 },
+  headOverPhases: {
+    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4,
+    marginBottom: 4,
+  },
   label: { fontSize: 10, color: '#a6adc8', flex: 1 },
   editBtn: {
     background: 'none', border: '1px solid #313244', color: '#89b4fa', cursor: 'pointer',

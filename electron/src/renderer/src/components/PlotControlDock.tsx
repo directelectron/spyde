@@ -15,6 +15,7 @@ import { useKeyedDebounce } from './wizardHooks'
 import { CompositionPanel } from './CompositionPanel'
 import { MetadataPanel } from './MetadataPanel'
 import { Dropdown } from './Dropdown'
+import { DOCK_SECTION_PADDING } from './layoutMetrics'
 
 // Dropdown options are {value,label}; the colormap list is shared app-wide.
 const CMAP_OPTS = COLORMAPS.map((c) => ({ value: c, label: c }))
@@ -1011,7 +1012,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#cdd6f4',
   },
   header: {
-    padding: '6px 10px', fontSize: 12, fontWeight: 600,
+    padding: '5px 10px', fontSize: 12, fontWeight: 600,
     borderBottom: '1px solid #313244', color: '#cdd6f4', flexShrink: 0,
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
@@ -1025,9 +1026,9 @@ const styles: Record<string, React.CSSProperties> = {
           flexDirection: 'column' },
   empty: { padding: 12, fontSize: 11, color: '#6c7086' },
   section: {
-    padding: '6px 10px', flexShrink: 0,
+    padding: DOCK_SECTION_PADDING, flexShrink: 0,
     borderBottom: '1px solid #1e1e2e',
-    display: 'flex', flexDirection: 'column', gap: 4,
+    display: 'flex', flexDirection: 'column', gap: 3,
   },
   label: { fontSize: 10, color: '#a6adc8' },
   select: {
@@ -1077,8 +1078,8 @@ const styles: Record<string, React.CSSProperties> = {
   },
   axTable: { width: '100%', borderCollapse: 'collapse', fontSize: 10 },
   axHeadRow: { color: '#6c7086' },
-  axTh: { textAlign: 'left', fontWeight: 500, padding: '0 2px 2px', fontSize: 10 },
-  axTd: { padding: '1px 1px' },
+  axTh: { textAlign: 'left', fontWeight: 500, padding: '0 2px 1px', fontSize: 10 },
+  axTd: { padding: '0 1px' },
   axTdRO: { padding: '1px 3px', color: '#a6adc8', textAlign: 'center' },
   axRole: { padding: '1px 3px', color: '#6c7086', fontSize: 9 },
   axInput: {
@@ -1093,7 +1094,7 @@ const styles: Record<string, React.CSSProperties> = {
   // dock, and enough to wrap "nav 6 × 6 · sig 128 × 128" onto a second line.
   axCellRO: { color: '#6c7086', fontSize: 10 },
   axText: {
-    display: 'block', minWidth: 0, padding: '2px 4px', borderRadius: 3,
+    display: 'block', minWidth: 0, padding: '1px 4px', borderRadius: 3,
     color: '#cdd6f4', fontSize: 10, cursor: 'text',
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
