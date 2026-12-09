@@ -41,7 +41,7 @@ import logging
 
 import numpy as np
 
-from spyde.spectroscopy.composition import MissingExtra, _require_exspy
+from spyde.spectroscopy.extra import MissingExtra, require_exspy
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +61,13 @@ ASSUMED_ANGLES = (
      "collection angle", 10.0),
 )
 
+#: The smallest value each parameter may take. A parallel beam has a
+#: convergence angle of 0; no beam energy or collection angle can be 0.
+_POSITIVE = {
+    "Acquisition_instrument.TEM.beam_energy",
+    "Acquisition_instrument.TEM.Detector.EELS.collection_angle",
+}
+
 
 class MissingMicroscopeParameters(RuntimeError):
     """Raised when an edge is asked for before the microscope is described.
@@ -71,10 +78,10 @@ class MissingMicroscopeParameters(RuntimeError):
 
     def __init__(self, missing):
         self.missing = list(missing)
+        them = "it" if len(self.missing) == 1 else "them"
         super().__init__(
-            "an EELS edge needs the "
-            + ", ".join(self.missing)
-            + " — set it in the Metadata panel (or call "
+            "an EELS edge needs the " + ", ".join(self.missing)
+            + f" — set {them} in the Metadata panel (or call "
               "signal.set_microscope_parameters(...)) and try again")
 
 
@@ -104,47 +111,99 @@ def is_eels(signal) -> bool:
     return "EELS" in str(declared).upper()
 
 
-def _has_number(signal, key: str) -> bool:
-    """A non-numeric or NaN value counts as absent: exspy fails just as hard on
-    those as on a missing key, and the user would have no idea why."""
+def _valid(key: str, value) -> float | None:
+    """*value* as a number this parameter can take, or None.
+
+    A non-numeric, NaN, negative or boolean value is no value at all: exspy
+    fails just as hard on those as on a missing key, and the user would have no
+    idea why. So is a zero beam energy or collection angle.
+    """
+    if value is None or isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number) or number < 0:
+        return None
+    if number == 0 and key in _POSITIVE:
+        return None
+    return number
+
+
+def _value(signal, key: str) -> float | None:
     md = getattr(signal, "metadata", None)
     try:
-        value = md.get_item(key, None) if md is not None else None
-        return value is not None and bool(np.isfinite(float(value)))
-    except (TypeError, ValueError):
-        return False
+        return _valid(key, md.get_item(key, None) if md is not None else None)
+    except Exception:                                    # pragma: no cover
+        return None
 
 
 def missing_microscope_parameters(signal) -> list[str]:
     """Human names of the microscope parameters that block an edge.
 
     Empty means an edge can be built — the angles never block, see
-    :func:`assumed_angles`.
+    :func:`microscope_angles`.
     """
     return [label for key, label in MICROSCOPE_PARAMETERS
-            if not _has_number(signal, key)]
+            if _value(signal, key) is None]
+
+
+def microscope_angles(signal) -> list[dict]:
+    """Both angles, as the model will use them: the measured value, or the
+    assumed one with ``assumed`` set."""
+    out = []
+    for key, label, assumed in ASSUMED_ANGLES:
+        value = _value(signal, key)
+        out.append({"key": key, "label": label,
+                    "value": assumed if value is None else value,
+                    "assumed": value is None})
+    return out
 
 
 def assumed_angles(signal) -> list[dict]:
     """The angles *signal* does not carry, with the values a model assumes."""
-    return [{"key": key, "label": label, "value": value}
-            for key, label, value in ASSUMED_ANGLES
-            if not _has_number(signal, key)]
+    return [angle for angle in microscope_angles(signal) if angle["assumed"]]
 
 
 def with_assumed_angles(signal):
-    """*signal*, or a copy carrying the assumed angles if it lacks any.
+    """*signal*, or a stand-in carrying the assumed angles if it lacks any.
 
-    The copy shares the data and owns its metadata, so the dataset itself is
-    never told an angle nobody measured. Build exspy models on this.
+    Build exspy models on this. The stand-in shares the data and axes and has
+    its own copy of the metadata, so the dataset is never told an angle nobody
+    measured; nothing on *signal* is touched to make it. A model built on it
+    can be re-pointed at *signal* (``model.signal = signal``) to store there.
     """
     assumed = assumed_angles(signal)
     if not assumed:
         return signal
-    copy = signal._deepcopy_with_new_data(signal.data)
-    for entry in assumed:
-        copy.metadata.set_item(entry["key"], entry["value"])
-    return copy
+    stand_in = type(signal)(
+        signal.data,
+        axes=signal.axes_manager._get_axes_dicts(),
+        metadata=signal.metadata.as_dictionary(),
+    )
+    for angle in assumed:
+        stand_in.metadata.set_item(angle["key"], angle["value"])
+    return stand_in
+
+
+def set_microscope_parameter(signal, key: str, value) -> str:
+    """Write one microscope parameter an edge uses. Returns its label.
+
+    Raises ``ValueError`` for a key that is not one, or a value it cannot take
+    (see :func:`_valid`) — the message names both.
+    """
+    labels = dict(MICROSCOPE_PARAMETERS)
+    labels.update({key: label for key, label, _assumed in ASSUMED_ANGLES})
+    if key not in labels:
+        raise ValueError(f"{key!r} is not a microscope parameter an edge uses")
+    number = _valid(key, value)
+    if number is None:
+        least = "more than 0" if key in _POSITIVE else "at least 0"
+        raise ValueError(f"the {labels[key]} must be a number of {least}, "
+                         f"not {value!r}")
+    signal.metadata.set_item(key, number)
+    return labels[key]
 
 
 def _energy_range(signal) -> tuple[float, float]:
@@ -221,7 +280,7 @@ def available_edges(signal, *, elements=None, energy_range=None) -> list[dict]:
     component makes every other parameter worse rather than merely wasting
     one.
     """
-    _require_exspy()
+    require_exspy()
     import exspy.utils.eels as eels_utils
 
     lo, hi = energy_range if energy_range else _energy_range(signal)
@@ -271,7 +330,7 @@ def edge_component_spec(signal, element_subshell: str):
     native failures (``ImportError``, ``AttributeError('Acquisition_instrument')``)
     say nothing a user can act on.
     """
-    _require_exspy()
+    require_exspy()
     import exspy.components as exspy_components
     from spyde.fitting.spec import ModelSpec
 
@@ -307,5 +366,6 @@ def edge_component_spec(signal, element_subshell: str):
 
 __all__ = ["ASSUMED_ANGLES", "MICROSCOPE_PARAMETERS", "MissingExtra",
            "MissingMicroscopeParameters", "assumed_angles", "available_edges",
-           "edge_component_spec", "is_eels", "missing_microscope_parameters",
+           "edge_component_spec", "is_eels", "microscope_angles",
+           "missing_microscope_parameters", "set_microscope_parameter",
            "with_assumed_angles"]

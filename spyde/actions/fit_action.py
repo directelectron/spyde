@@ -33,6 +33,7 @@ import numpy as np
 from spyde.actions.commit import commit_result_tree
 from spyde.fitting.components import EELS_EDGE_KIND
 from spyde.fitting.store import FitStore
+from spyde.actions.context import current_signal
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from de_shell.actions.wizard import WizardController
 from spyde.drawing.overlay_node import NavigationPosition
@@ -415,8 +416,38 @@ class FitWizard(WizardController):
         the caret's preview fits. After Remove Background that is the
         subtracted node, and a scan fit of the root would fit the background
         the user just removed."""
-        state = getattr(self.plot, "plot_state", None)
-        return getattr(state, "current_signal", None) or self.tree.root
+        return current_signal(self.plot) or self.tree.root
+
+    def model_signal(self):
+        """What a HyperSpy model of :attr:`signal` is built on: the signal, or
+        on EELS a stand-in carrying the angles the dataset does not record."""
+        from spyde.spectroscopy.edges import is_eels, with_assumed_angles
+        signal = self.signal
+        return with_assumed_angles(signal) if is_eels(signal) else signal
+
+    def follow_node(self) -> bool:
+        """Start again on the displayed node if it is not the one the fit was
+        made on. Returns whether it moved.
+
+        The stored fits are the old node's parameters — after Remove Background
+        they describe a background that is no longer in the data — and the
+        curves are an overlay of the old node, which the window no longer
+        draws. Both are rebuilt for the node on screen.
+        """
+        store = getattr(self.tree, "fit_store", None)
+        if store is None or store._signal is self.signal:
+            return False
+        self.result = None
+        self._ensure_store(force=True)
+        if self._curves is not None:
+            try:
+                self.tree.remove_overlay(self._curves)
+            except Exception as e:
+                log.debug("removing the old node's fit curves failed: %s", e)
+            self._curves = None
+            self.attach_curves()
+        self.redraw()
+        return True
 
     def axis(self) -> np.ndarray:
         return np.asarray(self.signal.axes_manager.signal_axes[0].axis, float)
@@ -566,10 +597,11 @@ class FitWizard(WizardController):
         want = len(self.spec.parameter_names())
         store = getattr(self.tree, "fit_store", None)
         if not force and store is not None and store.n_params == want \
-                and store.spec is self.spec:
+                and store.spec is self.spec and store._signal is self.signal:
             return store
         try:
-            store = FitStore(self.spec, self.signal)
+            store = FitStore(self.spec, self.signal,
+                             model_signal=self.model_signal())
         except Exception as e:
             log.debug("building the fit store failed: %s", e)
             store = None
@@ -1207,7 +1239,7 @@ def eels_offer(signal) -> dict:
     still arrive if the edge lookup goes wrong.
     """
     out = {"eels": False, "exspy": False, "edges": [],
-           "microscope_missing": [], "microscope_assumed": [],
+           "microscope_missing": [], "microscope_angles": [],
            "install_hint": ""}
     try:
         from spyde.drawing.toolbars.plot_control_toolbar import (
@@ -1228,7 +1260,7 @@ def eels_offer(signal) -> dict:
     out["exspy"] = True
     try:
         out["microscope_missing"] = eels_edges.missing_microscope_parameters(signal)
-        out["microscope_assumed"] = eels_edges.assumed_angles(signal)
+        out["microscope_angles"] = eels_edges.microscope_angles(signal)
     except Exception as e:                                # pragma: no cover
         log.debug("reading the microscope parameters failed: %s", e)
     try:
@@ -1500,7 +1532,9 @@ def fit_open(session, plot, payload=None) -> None:
         return
     wiz = getattr(tree, "_fit_wizard", None)
     if wiz is not None and not wiz._closed:
-        wiz.emit_state()                                  # idempotent re-open
+        moved = wiz.follow_node()
+        wiz.emit_state("The window shows another node; the fit starts again "
+                       "on it." if moved else None)   # idempotent re-open
         return
     wiz = FitWizard(session, tree, src)
     gen = wiz.guard()
@@ -1731,34 +1765,55 @@ def fit_set_param(session, plot, payload) -> None:
 def fit_set_microscope(session, plot, payload) -> None:
     """The user typed a microscope parameter into the edge section.
 
-    Written into the dataset's metadata, because the user said it: until then
-    an angle is only assumed, for the model, and the dataset is left alone.
-    Edges added from now on are integrated with it.
+    Written into the metadata of EVERY node of the tree, because the user said
+    it and it describes the acquisition, which every node shares: written to
+    one node, a Remove Background node would keep assuming. Until then an
+    angle is only assumed, for the model, and the dataset is left alone. The
+    edges already in the model are integrated again with it.
     """
-    wiz, _tree = _wizard(session, plot)
+    wiz, tree = _wizard(session, plot)
     if wiz is None:
         return
     from spyde.spectroscopy import edges as eels_edges
     p = payload or {}
-    labels = {key: label for key, label in eels_edges.MICROSCOPE_PARAMETERS}
-    labels.update({key: label for key, label, _value in eels_edges.ASSUMED_ANGLES})
-    key = p.get("key")
-    if key not in labels:
-        emit_error(f"Fit: {key!r} is not a microscope parameter an edge uses")
-        return
     try:
-        value = float(p["value"])
-    except (KeyError, TypeError, ValueError):
+        label = None
+        for node in tree.walk():
+            if not node.overlay:
+                label = eels_edges.set_microscope_parameter(
+                    node.signal, p.get("key"), p.get("value"))
+    except ValueError as e:
+        emit_error(f"Fit: {e}")
         return
-    if not math.isfinite(value) or value < 0:
-        emit_error(f"Fit: the {labels[key]} must be a number of at least 0")
-        return
-    wiz.signal.metadata.set_item(key, value)
+    reintegrated = _reintegrate_edges(wiz)
+    emit_metadata = getattr(session, "_emit_metadata", None)
+    if emit_metadata is not None:
+        emit_metadata(tree)
     # The current generation, not a new one: a new one would drop a fit in
     # flight.
     _send_catalogue(session, wiz, wiz.plot, getattr(wiz.tree, wiz._gen_key))
-    wiz.emit_state(f"Set the {labels[key]} to {value:g}; edges added from now "
-                   f"on use it.")
+    value = wiz.signal.metadata.get_item(p.get("key"))
+    wiz.emit_state(f"Set the {label} to {value:g}."
+                   + (f" {reintegrated} edge(s) integrated again with it."
+                      if reintegrated else ""))
+
+
+def _reintegrate_edges(wiz) -> int:
+    """Integrate every edge in the model again, at the microscope's current
+    angles. Returns how many. The parameter values are kept."""
+    if not any(c.kind == EELS_EDGE_KIND for c in wiz.spec.components):
+        return 0
+    from spyde.spectroscopy import prepare_eels_edges
+    try:
+        spec, info = prepare_eels_edges(wiz.spec, wiz.signal)
+    except Exception as e:
+        emit_error(f"Fit: could not integrate the edges again ({e})")
+        return 0
+    wiz.spec = spec
+    wiz.result = None
+    wiz._ensure_store(force=True)
+    wiz.redraw()
+    return len(info.get("prepared") or [])
 
 
 def fit_tune(session, plot, payload=None) -> None:
@@ -1794,6 +1849,7 @@ def fit_current(session, plot, payload=None) -> None:
     if not len(wiz.spec):
         emit_error("Fit: add at least one component first")
         return
+    wiz.follow_node()
 
     from spyde.fitting import components as tcomp
     if not tcomp.supports(wiz.spec):
@@ -1837,6 +1893,7 @@ def fit_run(session, plot, payload=None) -> None:
     if not len(wiz.spec):
         emit_error("Fit: add at least one component first")
         return
+    wiz.follow_node()
 
     from spyde.fitting import components as tcomp
     if not tcomp.supports(wiz.spec):
@@ -1971,7 +2028,8 @@ def fit_load_model(session, plot, payload=None) -> None:
         emit_error("Fit: this signal has no stored models")
         return
     try:
-        spec, store = FitStore.restore(ModelSpec, wiz.signal, name)
+        spec, store = FitStore.restore(ModelSpec, wiz.signal, name,
+                                       model_signal=wiz.model_signal())
     except Exception as e:
         emit_error(f"Fit: could not restore '{name}' ({e})")
         return

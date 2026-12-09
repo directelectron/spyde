@@ -34,6 +34,12 @@ import logging
 import numpy as np
 
 from spyde.fitting import ModelSpec
+from spyde.spectroscopy.edges import (
+    MissingMicroscopeParameters,
+    missing_microscope_parameters,
+    with_assumed_angles,
+)
+from spyde.spectroscopy.extra import MissingExtra, require_exspy
 
 log = logging.getLogger(__name__)
 
@@ -50,10 +56,6 @@ _POSITION_PARAM = {
     "Erf": "origin",
     "Arctan": "x0",
 }
-
-
-class MissingExtra(RuntimeError):
-    """Raised when the ``eels`` extra is needed but not installed."""
 
 
 def keep_only_elements(signal, elements) -> None:
@@ -78,15 +80,6 @@ def keep_only_elements(signal, elements) -> None:
         signal.add_elements(elements)
     else:
         metadata.set_item("Sample.elements", elements)
-
-
-def _require_exspy():
-    try:
-        import exspy  # noqa: F401
-    except ImportError as e:
-        raise MissingExtra(
-            'EELS/EDS models need exspy — install with: pip install exspy'
-        ) from e
 
 
 def _signal_kind(signal) -> str:
@@ -167,22 +160,11 @@ def model_for_composition(signal, elements=None, *, prune: bool = True,
         :mod:`spyde.fitting.engine` can fit this model or whether it falls back
         to HyperSpy (#63).
     """
-    _require_exspy()
+    require_exspy()
     from spyde.fitting import components as tcomp
 
     kind = _signal_kind(signal)
     s = signal.deepcopy()
-    if kind == "EELS":
-        # A copy already, so the assumed angles stay out of the dataset.
-        from spyde.spectroscopy.edges import (
-            MissingMicroscopeParameters, assumed_angles,
-            missing_microscope_parameters,
-        )
-        missing = missing_microscope_parameters(s)
-        if missing:
-            raise MissingMicroscopeParameters(missing)
-        for entry in assumed_angles(s):
-            s.metadata.set_item(entry["key"], entry["value"])
 
     if elements:
         # Replace, not add: the signal may be a node made before an element was
@@ -195,6 +177,11 @@ def model_for_composition(signal, elements=None, *, prune: bool = True,
         raise ValueError(
             "no elements to build a model from — pass elements=[...] or set "
             "metadata.Sample.elements")
+    if kind == "EELS":
+        missing = missing_microscope_parameters(s)
+        if missing:
+            raise MissingMicroscopeParameters(missing)
+        s = with_assumed_angles(s)
 
     if kind == "EDS":
         try:

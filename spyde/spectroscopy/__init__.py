@@ -11,17 +11,17 @@ engine.
 
 Needs exspy, a SpyDE dependency. Importing this package is still safe in an
 environment that lacks it — the functions raise
-:class:`~spyde.spectroscopy.composition.MissingExtra` with the install line,
+:class:`~spyde.spectroscopy.extra.MissingExtra` with the install line,
 and toolbar actions are hidden by ``requires_package`` so a user never clicks
 into the error.
 """
 from __future__ import annotations
 
 from spyde.spectroscopy.composition import (
-    MissingExtra,
     model_for_composition,
     prune_to_range,
 )
+from spyde.spectroscopy.extra import MissingExtra
 
 from spyde.spectroscopy.quantify import (
     element_intensity_maps,
