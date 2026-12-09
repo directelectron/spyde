@@ -1,0 +1,1 @@
+Compute Maps in Vector Orientation Mapping solved the elliptical distortion by default, so its strain maps were measured against the scan's mean lattice instead of the CIF's and a run could take up to five fitting passes; turning off "Solve elliptical distortion" restored the old behaviour.

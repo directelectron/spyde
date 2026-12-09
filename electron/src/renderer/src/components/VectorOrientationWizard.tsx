@@ -53,6 +53,12 @@ interface VomDistortion {
   scale_percent?: number; ellipticity_percent?: number; angle_deg?: number
   phases?: string[]; phases_agree?: boolean | null
   dataset?: string
+  // Nothing to apply: the solve did not converge or found more than optics make.
+  warning?: string
+  // False when there is nothing to apply, or nowhere to write it.
+  can_apply?: boolean
+  // Why it cannot be written (the dataset the vectors came from is closed).
+  note?: string
 }
 
 // Per-window wizard state, kept OUTSIDE the component so it survives the
@@ -65,6 +71,8 @@ interface VomSaved {
   smooth: boolean; rescuePasses: number
   smoothOrientations: boolean; grainThreshold: number; libReady: boolean
   solveDistortion: boolean
+  // The last run's offer, so closing and reopening the caret keeps it.
+  distortionPrompt: VomDistortion | null
 }
 const _vomStore = new Map<number, VomSaved>()
 
@@ -84,7 +92,8 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   const [grainThreshold, setGrainThreshold] = React.useState(saved?.grainThreshold ?? 5.0)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
   const [solveDistortion, setSolveDistortion] = React.useState(saved?.solveDistortion ?? true)
-  const [distortionPrompt, setDistortionPrompt] = React.useState<VomDistortion | null>(null)
+  const [distortionPrompt, setDistortionPrompt] = React.useState<VomDistortion | null>(
+    saved?.distortionPrompt ?? null)
   const [fit, setFit] = React.useState<VomFit | null>(null)
   // Null until something has been run: the phases' own state says what is next.
   const [status, setStatus] = React.useState<string | null>(
@@ -97,10 +106,10 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   React.useEffect(() => {
     _vomStore.set(windowId, { tab, voltage, resolution, inPlaneResolution, minInt,
       pairDistance, sigmaExcitation, smooth, rescuePasses,
-      smoothOrientations, grainThreshold, libReady, solveDistortion })
+      smoothOrientations, grainThreshold, libReady, solveDistortion, distortionPrompt })
   }, [windowId, tab, voltage, resolution, inPlaneResolution, minInt, pairDistance,
       sigmaExcitation, smooth, rescuePasses, smoothOrientations, grainThreshold, libReady,
-      solveDistortion])
+      solveDistortion, distortionPrompt])
 
   // Debounced live refine — a pending refine is cancelled on unmount so
   // vom_refine can't fire at a torn-down preview mid-debounce.
@@ -133,7 +142,9 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   useWizardEvent('spyde:vom_distortion', windowId, (d) => {
     const offer = d as unknown as VomDistortion
     setDistortionPrompt(offer.found ? offer : null)
-    setStatus(offer.found ? 'Maps ready: distortion solved and refitted.' : 'Maps ready.')
+    setStatus(!offer.found ? 'Maps ready.'
+      : offer.warning ? 'Maps ready: the distortion solve needs a look.'
+        : 'Maps ready: distortion solved and refitted.')
   })
   useWizardEvent('spyde:vom_distortion_applied', windowId, () => {
     setDistortionPrompt(null)
@@ -289,26 +300,42 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
 function DistortionPrompt({ offer, onApply, onDismiss }: {
   offer: VomDistortion; onApply: () => void; onDismiss: () => void
 }) {
+  // Apply once: a second click would compound the correction (the backend
+  // refuses it too).
+  const [applying, setApplying] = React.useState(false)
   const scale = offer.scale_percent ?? 0
+  const ellipticity = offer.ellipticity_percent ?? 0
   const phases = offer.phases ?? []
   const agreement = phases.length > 1 && offer.phases_agree != null
     ? `${phases.join(' and ')} ${offer.phases_agree ? 'agree' : 'disagree'}`
     : null
+  const shape = ellipticity >= 0.05
+    ? `${ellipticity.toFixed(1)}% elliptical at ${Math.round(offer.angle_deg ?? 0)}°`
+    : 'not elliptical'
   return (
     <div data-testid="vom-distortion-prompt" style={{
       margin: '6px 0', padding: '6px 8px', borderRadius: 4,
-      border: '1px solid var(--accent, #89b4fa)', background: 'rgba(137,180,250,0.10)',
+      border: `1px solid ${offer.warning ? '#fab387' : 'var(--accent, #89b4fa)'}`,
+      background: offer.warning ? 'rgba(250,179,135,0.10)' : 'rgba(137,180,250,0.10)',
       fontSize: 11, lineHeight: 1.4,
     }}>
-      <div>
-        Pattern looks {(offer.ellipticity_percent ?? 0).toFixed(1)}% elliptical at{' '}
-        {Math.round(offer.angle_deg ?? 0)}° and {Math.abs(scale).toFixed(1)}%{' '}
-        {scale >= 0 ? 'over' : 'under'}-scaled{agreement ? ` (${agreement})` : ''}.
-        {' '}Correct {offer.dataset ? offer.dataset : 'the dataset'}?
-      </div>
-      <div style={{ opacity: 0.7 }}>Assumes the average lattice is unstrained.</div>
+      {offer.warning ? (
+        <div data-testid="vom-distortion-warning">{offer.warning}</div>
+      ) : (
+        <>
+          <div>
+            Pattern looks {shape} and {Math.abs(scale).toFixed(1)}%{' '}
+            {scale >= 0 ? 'over' : 'under'}-scaled{agreement ? ` (${agreement})` : ''}.
+            {offer.can_apply ? ` Correct ${offer.dataset ?? 'the dataset'}?` : ''}
+          </div>
+          <div style={{ opacity: 0.7 }}>{offer.note ?? 'Assumes the average lattice is unstrained.'}</div>
+        </>
+      )}
       <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-        <button data-testid="vom-distortion-apply" style={S.primary} onClick={onApply}>Apply</button>
+        {offer.can_apply && (
+          <button data-testid="vom-distortion-apply" style={S.primary} disabled={applying}
+            onClick={() => { setApplying(true); onApply() }}>Apply</button>
+        )}
         <button data-testid="vom-distortion-dismiss" onClick={onDismiss}>Dismiss</button>
       </div>
     </div>

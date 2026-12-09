@@ -105,10 +105,26 @@ class DistortionSolve:
     correction: np.ndarray
     passes: list
     prior: np.ndarray = None
+    #: Whether the last refit left less than the convergence tolerance. A
+    #: solve that ran out of refits is reported as such, not as solved.
+    converged: bool = True
+    #: Whether the distortion is one optics could have made (see
+    #: :func:`within_bounds`). One that is not was not applied to the fit.
+    plausible: bool = True
+    #: What the solve wanted when it was out of bounds, for the warning.
+    rejected: Optional[np.ndarray] = None
+    #: Set once the correction has been written to the dataset: a second
+    #: Apply would compound it.
+    written: bool = False
 
     @property
     def applied(self) -> bool:
         return not np.allclose(self.correction, np.eye(2))
+
+    @property
+    def solved(self) -> bool:
+        """Whether there is a correction to offer: found, converged, plausible."""
+        return self.applied and self.converged and self.plausible
 
     @property
     def distortion(self) -> np.ndarray:
@@ -129,5 +145,25 @@ def distortion_note(distortion) -> str:
     """``"3.1 % elliptical at 177°, 1.8 % over-scaled"``, in words."""
     scale, ellipticity, angle = ellipse_parameters(symmetric_part(distortion))
     sense = "over" if scale >= 1.0 else "under"
-    return (f"{100 * ellipticity:.1f} % elliptical at {angle:.0f}°, "
-            f"{100 * abs(scale - 1):.1f} % {sense}-scaled")
+    shape = (f"{100 * ellipticity:.1f} % elliptical at {angle:.0f}°"
+             if ellipticity >= NO_ELLIPTICITY else "no ellipticity")
+    return f"{shape}, {100 * abs(scale - 1):.1f} % {sense}-scaled"
+
+
+#: Below this the angle of an ellipse means nothing; it is reported as none.
+NO_ELLIPTICITY = 0.0005
+#: The largest scale error and ellipticity taken for the optics'. A camera
+#: length is rarely off by more than a few percent, and projector lenses
+#: leave a pattern a few percent elliptical — the layered Cu-Nb scan this was
+#: built on is 1.9 % over-scaled and 6.2 % elliptical, comfortably inside. A
+#: solve past either bound is likelier a wrong lattice parameter in a CIF, a
+#: wrong phase, or a film strained throughout, and writing it into the
+#: calibration would bake that error into every later measurement.
+MAX_SCALE_ERROR = 0.05
+MAX_ELLIPTICITY = 0.12
+
+
+def within_bounds(distortion) -> bool:
+    """Whether *distortion* is one the optics could have made."""
+    scale, ellipticity, _angle = ellipse_parameters(symmetric_part(distortion))
+    return abs(scale - 1.0) <= MAX_SCALE_ERROR and ellipticity <= MAX_ELLIPTICITY

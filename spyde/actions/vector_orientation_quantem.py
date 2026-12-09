@@ -26,6 +26,7 @@ from spyde.actions.pattern_distortion import (
     distortion_note,
     ellipse_parameters,
     symmetric_fit,
+    within_bounds,
 )
 from spyde.device_lock import accelerator_lock
 from spyde.signals.orientation_map import VectorOrientationResult
@@ -291,7 +292,7 @@ def _pairings(orientation_map, match: int = 0,
     """The fitted orientation's simulated peaks paired with the measured ones,
     a chunk of positions at a time.
 
-    Yields ``(start, stop, simulated, target, weight)``: per position the
+    Yields ``(start, stop, simulated, target, weight, paired)``: per position the
     simulated reflections ``(B, G, 2)``, the measured peak nearest each
     ``(B, G, 2)``, and the pair's weight ``(B, G)`` — the measured intensity,
     tapered to zero at the pairing distance (unless *taper* is off), and zero
@@ -353,7 +354,7 @@ def _pairings(orientation_map, match: int = 0,
             weight = weight * (1 - nearest_distance / delta).clamp_min(0)
         target = torch.gather(
             measured[start:stop], 1, nearest[..., None].expand(-1, -1, 2))
-        yield start, stop, simulated, target, weight
+        yield start, stop, simulated, target, weight, paired
 
 
 def reciprocal_affine(orientation_map, match: int = 0,
@@ -378,10 +379,9 @@ def reciprocal_affine(orientation_map, match: int = 0,
                         device=torch.device(device))
     pair_count = torch.zeros(positions, dtype=torch.long, device=torch.device(device))
 
-    for start, stop, simulated, target, weight in _pairings(
+    for start, stop, simulated, target, weight, paired in _pairings(
             orientation_map, match=match, pair_distance=pair_distance,
             sigma_excitation=sigma_excitation, device=device, chunk=chunk):
-        paired = weight > 0
         # A = (sum w q_meas q_simᵀ)(sum w q_sim q_simᵀ)⁻¹
         m1 = torch.einsum("bp,bpi,bpj->bij", weight, target, simulated)
         m2 = torch.einsum("bp,bpi,bpj->bij", weight, simulated, simulated)
@@ -436,7 +436,7 @@ def pattern_distortion(orientation_maps, position_weights,
             np.asarray(position_weight, float).reshape(-1), dtype=torch.float64,
             device=torch.device(device))
         m1, m2, radial = np.zeros((2, 2)), np.zeros((2, 2)), np.zeros(2)
-        for start, stop, simulated, target, weight in _pairings(
+        for start, stop, simulated, target, weight, _paired in _pairings(
                 orientation_map, pair_distance=pair_distance,
                 sigma_excitation=sigma_excitation, device=device, taper=False):
             weight = weight * position_weight[start:stop, None]
@@ -1361,10 +1361,14 @@ def compute_vector_orientation_quantem(
     total_units = 2 * max(1, len(phases)) * total
     done = [0]
 
+    reported = [0.0]
+
     def _advance(positions: int):
         done[0] += int(positions)
         if progress is not None:
-            progress(done[0], total_units)
+            # A refit adds to the total; the fraction shown never goes back.
+            reported[0] = max(reported[0], done[0] / total_units)
+            progress(int(round(reported[0] * total_units)), total_units)
 
     def _stopped() -> bool:
         return bool(stopped_flag is not None and stopped_flag[0])
@@ -1395,6 +1399,7 @@ def compute_vector_orientation_quantem(
     prior = np.eye(2) if calibration is None else np.asarray(calibration, float)
     correction = np.eye(2)
     passes_log = []
+    converged, plausible, rejected = True, True, None
     fitted = peaks if calibration is None else peaks.transformed(prior)
     for distortion_pass in range(1 + (DISTORTION_PASSES if solve_distortion else 0)):
         if distortion_pass:
@@ -1420,11 +1425,19 @@ def compute_vector_orientation_quantem(
         passes_log.append(_pass_summary(maps, solved))
         error = float(np.abs(solved.stretch - np.eye(2)).max())
         limit = DISTORTION_THRESHOLD if distortion_pass == 0 else DISTORTION_CONVERGED
-        if error < limit or distortion_pass == DISTORTION_PASSES:
+        if error < limit:
+            break
+        if distortion_pass == DISTORTION_PASSES:
+            converged = False
             break
         # The solve on corrected peaks is the residual distortion, so
         # corrections compose.
-        correction = solved.correction() @ correction
+        candidate = solved.correction() @ correction
+        if not within_bounds(np.linalg.inv(candidate)):
+            # Not the optics': kept out of the fit, and reported.
+            plausible, rejected = False, np.linalg.inv(candidate)
+            break
+        correction = candidate
 
     strains = []
     for index, orientation_map in enumerate(maps):
@@ -1444,7 +1457,8 @@ def compute_vector_orientation_quantem(
     result = combine_phases(maps, [phase_to_dict(p) for p in phases],
                             strains=strains, params=dict(params or {}))
     result.distortion_solve = (
-        DistortionSolve(correction=correction, prior=prior, passes=passes_log)
+        DistortionSolve(correction=correction, prior=prior, passes=passes_log,
+                        converged=converged, plausible=plausible, rejected=rejected)
         if solve_distortion else None)
     if progress is not None:
         progress(total_units, total_units)
@@ -1782,8 +1796,10 @@ class SinglePatternFitter:
 
         if inverse_angstrom_factor is None:
             inverse_angstrom_factor = self.inverse_angstrom_factor
+        # Once: the run's adoption can replace it from another thread mid-fit.
+        correction = np.asarray(self.correction, dtype=np.float64)
         measured_peaks = _rows_to_peaks(rows, inverse_angstrom_factor)
-        measured_peaks[:, :2] = measured_peaks[:, :2] @ np.asarray(self.correction).T
+        measured_peaks[:, :2] = measured_peaks[:, :2] @ correction.T
         peaks = _OnePosition(measured_peaks, metadata=self._metadata)
         if peaks.peak_counts[0] < self.min_peaks:
             return None
@@ -1857,8 +1873,7 @@ class SinglePatternFitter:
             residual, n_matched, matched_residual = float("nan"), 0, float("nan")
         # Drawn on the pattern as it is calibrated, so the spots land on the
         # disks the user sees rather than where the correction moved them.
-        drawn = (fitted_spots @ np.linalg.inv(np.asarray(self.correction)).T
-                 ).astype(np.float32)
+        drawn = (fitted_spots @ np.linalg.inv(correction).T).astype(np.float32)
 
         return SinglePatternFit(
             quat=quantem_quats_to_orix(

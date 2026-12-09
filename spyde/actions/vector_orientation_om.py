@@ -661,7 +661,7 @@ def vom_run(session, plot, payload) -> None:
                 emit_status("Vector Orientation: smoothing orientations…")
                 result = smooth_orientation_field(result, threshold_deg=grain_threshold)
             tree.vector_orientation = result
-            _adopt_distortion_solve(tree, wiz, result)
+            _adopt_distortion_solve(session, tree, wiz, result)
             _build_result_windows(session, tree.root, result, smooth=smooth,
                                   ipf_tree=ipf_tree)
             emit_status("Vector Orientation map complete")
@@ -682,45 +682,70 @@ def vom_run(session, plot, payload) -> None:
         raise
 
 
-def _adopt_distortion_solve(tree, wiz, result) -> None:
+def _adopt_distortion_solve(session, tree, wiz, result) -> None:
     """Hand the correction Compute Maps used — the stored one and what it
     solved on top — to the crosshair preview, so the pattern under the
-    crosshair is fitted, and its template drawn, the way the map was."""
+    crosshair is fitted, and its template drawn, the way the map was. A run
+    that did not solve leaves the preview on the stored correction alone,
+    not on what an earlier run solved."""
     solve = getattr(result, "distortion_solve", None)
     wiz.distortion_solve = solve
     if not hasattr(wiz.fitter, "correction"):
         return
-    if solve is not None:
-        wiz.fitter.correction = solve.total_correction
-    if wiz.overlay is not None:
+    wiz.fitter.correction = (solve.total_correction if solve is not None
+                             else stored_correction(tree.diffraction_vectors, tree))
+    if wiz.overlay is None:
+        return
+
+    def _redraw():
         try:
             from spyde.actions.vector_overlay import set_vector_orientation_params
             set_vector_orientation_params(tree, wiz.overlay)
         except Exception as e:
             log.debug("redrawing the preview with the solved distortion failed: %s", e)
 
-
-# ── The stored calibration ─────────────────────────────────────────────────
-#
-# A pattern's elliptical distortion is kept where pyxem keeps it, as the
-# dataset's ``General.affine_transformation`` (``signal.calibration.affine``),
-# which azimuthal integration and so template orientation mapping already
-# apply. pyxem's 3x3 is in (row, column) order with its off-diagonal negated,
-# and maps where a reflection belongs to where it is recorded; the
-# conversions below are to and from the (kx, ky) ``measured = M @ true`` the
-# vector fit works in. The isotropic part of a correction is not stored there
-# but in the axis scales, which is what the scale means.
+    # Overlays are the main loop's; this runs on the fit's worker.
+    dispatch = getattr(session, "_dispatch_to_main", None)
+    if dispatch is not None:
+        dispatch(_redraw)
+    else:
+        _redraw()
 
 
 def distortion_prompt(result) -> dict | None:
-    """What the renderer's Apply/Dismiss prompt needs, or None when the
-    solve found nothing to correct.
+    """What the renderer's prompt needs, or None when there is nothing to
+    say.
 
+    A solved, converged, plausible correction is offered with Apply:
     ``scale_percent`` is how far the pattern reads over-scaled (positive:
     every vector too long); ``ellipticity_percent`` its major over minor
-    axis, minus one, along ``angle_deg`` from +kx toward +ky."""
+    axis, minus one, along ``angle_deg`` from +kx toward +ky. A solve that
+    did not converge, or found more than optics make, comes back as a
+    ``warning`` instead, with nothing to apply."""
+    from spyde.actions.pattern_distortion import (
+        MAX_ELLIPTICITY,
+        MAX_SCALE_ERROR,
+        ellipse_parameters,
+        symmetric_part,
+    )
+
     solve = getattr(result, "distortion_solve", None)
-    if solve is None or not solve.applied or not solve.passes:
+    if solve is None or not solve.passes:
+        return None
+    if not solve.plausible:
+        scale, ellipticity, _angle = ellipse_parameters(symmetric_part(solve.rejected))
+        return {"warning": (
+            f"Solved scale {100 * (scale - 1):+.1f} % / ellipticity "
+            f"{100 * ellipticity:.1f} % is too large for an optical distortion "
+            f"(limits {100 * MAX_SCALE_ERROR:.0f} % / {100 * MAX_ELLIPTICITY:.0f} %); "
+            "check the CIF lattice parameters or the camera length. "
+            "Nothing was corrected.")}
+    if not solve.converged:
+        return {"warning": (
+            f"The distortion solve did not converge in {len(solve.passes) - 1} "
+            "refits; the maps carry its last estimate, and nothing is offered "
+            "for the dataset.")}
+    if not solve.applied:
         return None
     scale, ellipticity, angle = solve.parameters()
     first, last = solve.passes[0], solve.passes[-1]
@@ -741,26 +766,43 @@ def _emit_distortion_prompt(tree, result, window_id) -> None:
     message = {"type": "vom_distortion", "window_id": window_id,
                "found": prompt is not None}
     if prompt is not None:
-        source = vectors_source(tree)
-        message["dataset"] = source.root.metadata.get_item("General.title", "dataset")
         message.update(prompt)
+        source = vectors_source(tree)
+        message["can_apply"] = "warning" not in prompt and source is not None
+        if source is not None:
+            message["dataset"] = source.root.metadata.get_item("General.title", "dataset")
+        elif "warning" not in prompt:
+            message["note"] = ("The dataset these vectors were found on is not open, "
+                               "so the correction cannot be written to it.")
     emit(message)
 
 
 def vom_apply_correction(session, plot, payload) -> None:
     """'Apply' on the distortion prompt: correct the dataset the vectors were
-    found on — its scale in the axes, its ellipse in the calibration affine
-    (see :func:`apply_distortion_to_dataset`)."""
+    found on — its scale in the calibration, its ellipse in the calibration
+    affine (see :func:`apply_distortion_to_dataset`). Once per solve: a
+    second Apply would compound the correction."""
     src, tree = _src_plot_tree(session, plot)
+    window_id = getattr(src, "window_id", None)
     result = getattr(tree, "vector_orientation", None) if tree is not None else None
-    if result is None or distortion_prompt(result) is None:
+    prompt = distortion_prompt(result) if result is not None else None
+    if prompt is None or "warning" in prompt:
         emit_error("Distortion: run Compute Maps with Solve elliptical distortion first")
         return
+    solve = result.distortion_solve
+    if solve.written:
+        emit_status("This correction has already been applied.")
+        emit({"type": "vom_distortion_applied", "window_id": window_id, "ok": True})
+        return
     source = vectors_source(tree)
-    apply_distortion_to_dataset(session, source, result.distortion_solve.distortion)
+    if source is None:
+        emit_error("The dataset these vectors were found on is closed; "
+                   "the correction cannot be written to it.")
+        return
+    apply_distortion_to_dataset(session, source, solve.distortion)
+    solve.written = True
     title = source.root.metadata.get_item("General.title", "the dataset")
-    emit({"type": "vom_distortion_applied",
-          "window_id": getattr(src, "window_id", None), "ok": True})
+    emit({"type": "vom_distortion_applied", "window_id": window_id, "ok": True})
     emit_status(f"Distortion correction applied to {title}.")
 
 

@@ -223,7 +223,8 @@ def _start_batch(session, plot, src_tree, p: dict, *, overlay_visible: bool = Tr
     )
     # The dataset the vectors came from, for a tool that corrects its
     # calibration (Vector Orientation's distortion solve).
-    new_tree.vectors_source = src_tree
+    from spyde.pattern_calibration import remember_source
+    remember_source(new_tree, src_tree)
 
     emit_status("Finding diffraction vectors…")
 
@@ -342,13 +343,6 @@ def _start_batch(session, plot, src_tree, p: dict, *, overlay_visible: bool = Tr
                     emit_error("Find Vectors: compute returned no result")
                 return
             result, centering_note = _auto_center(src, vecs, p)
-            # The pixel scale the vectors were measured in. Their axes can be
-            # the dataset's own, live, so a scale corrected later would
-            # otherwise read as the one they were found with.
-            from spyde.reciprocal_units import inverse_angstrom_per_pixel
-            result.found_pixel_scale = tuple(
-                inverse_angstrom_per_pixel(axis, src)
-                for axis in list(src.axes_manager.signal_axes)[:2])
             if result is not vecs:
                 for axis, record in zip(new_tree.root.axes_manager.signal_axes,
                                         result.sig_axes):

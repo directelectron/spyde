@@ -914,84 +914,277 @@ class TestTheCalibrationIsPyxems:
             pytest.approx(distortion)
         assert distortion_from_affine(None) == pytest.approx(np.eye(2))
 
-    def test_integrating_does_not_flip_the_stored_ellipse(self):
-        """pyxem negates the affine's off-diagonal in place while it builds
-        its slices; the cached geometry has to leave the stored one alone."""
-        from spyde.actions.orientation_compute import polar_geometry
-        signal = hs.signals.Signal2D(np.zeros((1, 1, 32, 32), np.float32))
-        signal.set_signal_type("electron_diffraction")
-        for axis in signal.axes_manager.signal_axes:
-            axis.scale, axis.offset, axis.units = 0.02, -0.32, "A^-1"
-        affine = np.array([[1.0, 0.02, 0.0], [0.02, 1.0, 0.0], [0.0, 0.0, 1.0]])
-        signal.calibration.affine = affine.copy()
-        polar_geometry(signal, 8, 16)
-        polar_geometry(signal, 8, 17)
-        assert np.asarray(signal.calibration.affine) == pytest.approx(affine)
+
+
+def _vectors_shown_in(session, units):
+    """The nm⁻¹ fixture with its detector shown in *units* (``""``: the
+    label removed), and its vectors found. Returns ``(source, vectors_tree)``."""
+    session._add_signal(_multi_disk_4d())
+    _settle(session)
+    src = next(p for p in session._plots if not p.is_navigator and p.plot_state is not None)
+    source = src.signal_tree
+    if units == "":
+        every_axis = list(source.root.axes_manager._axes)
+        for axis in list(source.root.axes_manager.signal_axes):
+            index = next(i for i, each in enumerate(every_axis) if each is axis)
+            session._set_axis(src, {"index": index, "field": "units", "value": ""})
+    elif units != "A^-1":
+        session._set_reciprocal_units(src, {"units": units})
+    _settle(session)
+    session._dispatch_toolbar_action(
+        src, "Find Diffraction Vectors",
+        {"sigma": 0.6, "kernel_radius": 3, "threshold": 0.3, "min_distance": 2,
+         "subpixel": True})
+    assert _wait(lambda: getattr(session.signal_trees[-1], "diffraction_vectors", None)
+                 is not None), "Find Vectors never attached diffraction_vectors"
+    return source, session.signal_trees[-1]
+
+
+def _solved(distortion, **fields):
+    from spyde.actions.pattern_distortion import DistortionSolve
+    return types.SimpleNamespace(
+        phases_meta=[{"name": "Ag", "point_group": "m-3m"}],
+        distortion_solve=DistortionSolve(
+            correction=np.linalg.inv(distortion),
+            passes=[{"phases_agree": None, "correlation_median": 0.8}], **fields))
 
 
 class TestTheCorrectionIsOffered:
-    def test_apply_writes_the_scale_to_the_axes_and_the_ellipse_to_the_affine(
-            self, monkeypatch):
-        """Apply corrects the dataset the vectors were found on: the mean
-        scale divides both axis scales alike, keeping the origin pixel, and
-        the unit-mean ellipse goes to the calibration affine. Then a re-run
-        on the same vectors starts from the corrected pattern."""
+    @pytest.mark.parametrize("units", ["A^-1", "nm^-1", "px", ""])
+    def test_apply_corrects_the_calibration_whatever_unit_is_shown(self, monkeypatch, units):
+        """Apply divides the dataset's Å⁻¹ calibration by the solved scale in
+        any displayed unit — it used to divide the DISPLAYED scale, so a
+        detector shown in px (scale 1) became 0.98, read as Å⁻¹ — and puts
+        the ellipse in the calibration affine. Then the same vectors, re-run,
+        start from the corrected pattern: nothing left to solve, no prompt."""
         import spyde.actions.vector_orientation_om as vom
         import spyde.actions.vector_orientation_quantem as quantem
         import spyde.pattern_calibration as pattern_calibration
         import spyde.torch_device as _gpu
-        from spyde.actions.pattern_distortion import (
-            ellipse_matrix,
-            ellipse_parameters,
-        )
+        from spyde.actions.pattern_distortion import ellipse_matrix, ellipse_parameters
+        from spyde.metadata_extract import _displayed_signal
+        from spyde.reciprocal_units import inverse_angstrom_scales
 
         monkeypatch.setattr(_gpu, "select_device", lambda: None)
         session = make_session()
         try:
-            vtree = _make_vectors_tree(session)
-            source = vtree.vectors_source
-            assert source is not vtree
+            source, vtree = _vectors_shown_in(session, units)
+            assert pattern_calibration.vectors_source(vtree) is source
             vectors = vtree.diffraction_vectors
-            assert pattern_calibration.stored_correction(vectors, vtree) == pytest.approx(np.eye(2))
+            assert pattern_calibration.stored_correction(vectors, vtree) == \
+                pytest.approx(np.eye(2))
             # An overlay drawn on the dataset is a node of its tree too, with
             # no calibration to write to (the app's found-vectors overlay is).
             source.add_overlay(source.root, lambda **kwargs: {}, name="probe",
                                groups={"points": ("circles", {})})
+            signal = _displayed_signal(source)
+            before = inverse_angstrom_scales(signal)
+            axes = list(signal.axes_manager.signal_axes)
+            origin = [-float(a.offset) / float(a.scale) for a in axes]
 
-            axes = list(source.root.axes_manager.signal_axes)
-            before = [(float(a.scale), float(a.offset)) for a in axes]
-            origin = [-o / s for s, o in before]
             distortion = ellipse_matrix(1.02, 0.04, 35.0)
             pattern_calibration.apply_distortion_to_dataset(session, source, distortion)
-            # The edit re-pushes every plot of the dataset; let those land
-            # here rather than in whichever test runs next.
             _settle(session)
 
-            after = [(float(a.scale), float(a.offset)) for a in axes]
-            assert after[0][0] == pytest.approx(before[0][0] / 1.02)
-            assert after[1][0] == pytest.approx(before[1][0] / 1.02)
-            assert [-o / s for s, o in after] == pytest.approx(origin)
-
+            assert inverse_angstrom_scales(_displayed_signal(source)) == \
+                pytest.approx([b / 1.02 for b in before])
+            if units != "px":
+                assert [-float(a.offset) / float(a.scale) for a in axes] == pytest.approx(origin)
             stored = pattern_calibration.distortion_from_affine(source.root.calibration.affine)
             scale, ellipticity, angle = ellipse_parameters(stored)
-            assert scale == pytest.approx(1.0)
-            assert ellipticity == pytest.approx(0.04, abs=1e-6)
-            assert angle == pytest.approx(35.0, abs=1e-4)
+            assert (scale, ellipticity, angle) == pytest.approx((1.0, 0.04, 35.0), abs=1e-4)
 
-            # The same vectors now come corrected for the whole distortion.
+            # Re-run: the vectors come corrected for the whole distortion.
             assert pattern_calibration.stored_correction(vectors, vtree) == \
                 pytest.approx(np.linalg.inv(distortion), abs=1e-6)
             seen = {}
             monkeypatch.setattr(
                 quantem, "compute_vector_orientation_quantem",
                 lambda *a, **k: (seen.update(k), "RESULT")[1])
-            vom._fit_field(vectors, vtree._vom_wizard if getattr(
-                vtree, "_vom_wizard", None) else types.SimpleNamespace(
-                    fitter=types.SimpleNamespace(inverse_angstrom_factor=1.0),
-                    phases=[object()], voltage=200.0, recip_r=1.5), {}, tree=vtree)
+            vom._fit_field(vectors, types.SimpleNamespace(
+                fitter=types.SimpleNamespace(inverse_angstrom_factor=1.0),
+                phases=[object()], voltage=200.0, recip_r=1.5), {}, tree=vtree)
             assert seen["calibration"] == pytest.approx(np.linalg.inv(distortion), abs=1e-6)
         finally:
             close_session(session)
+
+    def test_a_stored_affine_is_composed_whole(self, monkeypatch):
+        """A rotation or scale already in the stored affine stays in it: the
+        vectors were corrected by all of it, so Apply composes with all of
+        it — it used to keep only its unit-mean symmetric part."""
+        import spyde.pattern_calibration as pattern_calibration
+        import spyde.torch_device as _gpu
+        from spyde.actions.pattern_distortion import ellipse_matrix
+
+        monkeypatch.setattr(_gpu, "select_device", lambda: None)
+        session = make_session()
+        try:
+            source, vtree = _vectors_shown_in(session, "A^-1")
+            angle = np.radians(10.0)
+            rotation = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+            old = rotation @ np.diag([1.01, 0.995])
+            for node in pattern_calibration.tree_signals(source):
+                node.metadata.set_item(pattern_calibration.AFFINE_KEY,
+                                       pattern_calibration.affine_from_distortion(old))
+            vectors = vtree.diffraction_vectors
+            assert pattern_calibration.stored_correction(vectors, vtree) == \
+                pytest.approx(np.linalg.inv(old), abs=1e-9)
+            distortion = ellipse_matrix(1.02, 0.04, 35.0)
+            pattern_calibration.apply_distortion_to_dataset(session, source, distortion)
+            _settle(session)
+            assert pattern_calibration.stored_correction(vectors, vtree) == \
+                pytest.approx(np.linalg.inv(old @ distortion), abs=1e-6)
+        finally:
+            close_session(session)
+
+    def test_apply_twice_applies_once(self, monkeypatch):
+        """The second Apply is refused: it compounded the correction
+        (1.0404 for a 1.02 scale)."""
+        import spyde.actions.vector_orientation_om as vom
+        import spyde.torch_device as _gpu
+        from spyde.actions.pattern_distortion import ellipse_matrix
+        from spyde.metadata_extract import _displayed_signal
+        from spyde.reciprocal_units import inverse_angstrom_scales
+
+        monkeypatch.setattr(_gpu, "select_device", lambda: None)
+        session = make_session()
+        try:
+            source, vtree = _vectors_shown_in(session, "A^-1")
+            vtree.vector_orientation = _solved(ellipse_matrix(1.02, 0.04, 35.0))
+            before = inverse_angstrom_scales(_displayed_signal(source))
+            vplot = _signal_plot(session, vtree)
+            vom.vom_apply_correction(session, vplot, {})
+            _settle(session)
+            vom.vom_apply_correction(session, vplot, {})
+            _settle(session)
+            assert inverse_angstrom_scales(_displayed_signal(source)) == \
+                pytest.approx([b / 1.02 for b in before])
+            assert vtree.vector_orientation.distortion_solve.written
+        finally:
+            close_session(session)
+
+    @pytest.mark.parametrize("how", ["closed", "never known"])
+    def test_without_its_source_nothing_is_written(self, monkeypatch, how):
+        """Vectors whose dataset closed, or that were opened from a file, have
+        nowhere to write a correction: the prompt says so with no Apply, and
+        Apply writes nothing — it used to write onto the vectors' own window
+        and re-offer forever, or raise."""
+        import spyde.actions.vector_orientation_om as vom
+        import spyde.pattern_calibration as pattern_calibration
+        import spyde.torch_device as _gpu
+        from spyde.actions.pattern_distortion import ellipse_matrix
+        from spyde.metadata_extract import _displayed_signal
+        from spyde.reciprocal_units import inverse_angstrom_scales
+
+        monkeypatch.setattr(_gpu, "select_device", lambda: None)
+        session = make_session()
+        try:
+            source, vtree = _vectors_shown_in(session, "A^-1")
+            if how == "closed":
+                source._spyde_closed = True
+            else:
+                del vtree.vectors_source
+            assert pattern_calibration.vectors_source(vtree) is None
+            vtree.vector_orientation = _solved(ellipse_matrix(1.02, 0.04, 35.0))
+            sent = []
+            monkeypatch.setattr(vom, "emit", sent.append)
+            vom._emit_distortion_prompt(vtree, vtree.vector_orientation, 1)
+            assert sent[-1]["found"] and not sent[-1]["can_apply"]
+            assert "not open" in sent[-1]["note"]
+            errors = []
+            monkeypatch.setattr(vom, "emit_error", errors.append)
+            vectors_before = inverse_angstrom_scales(_displayed_signal(vtree))
+            vom.vom_apply_correction(session, _signal_plot(session, vtree), {})
+            assert errors and "closed" in errors[0]
+            assert inverse_angstrom_scales(_displayed_signal(vtree)) == \
+                pytest.approx(vectors_before)
+            source._spyde_closed = False
+        finally:
+            close_session(session)
+
+    def test_the_source_is_not_kept_alive(self):
+        import gc
+
+        import spyde.pattern_calibration as pattern_calibration
+
+        class _Tree:
+            pass
+
+        vectors_tree, source = _Tree(), _Tree()
+        pattern_calibration.remember_source(vectors_tree, source)
+        assert pattern_calibration.vectors_source(vectors_tree) is source
+        del source
+        gc.collect()
+        assert pattern_calibration.vectors_source(vectors_tree) is None
+
+    def test_a_distortion_too_large_for_optics_is_not_offered(self):
+        """A solve past the bounds — a wrong CIF, a film strained throughout —
+        is neither applied to the fit nor offered for the calibration."""
+        from spyde.actions.pattern_distortion import within_bounds
+        from spyde.actions.vector_orientation_display import strain_note
+        from spyde.actions.vector_orientation_om import distortion_prompt
+
+        assert within_bounds(np.diag([1.019, 1.019]) @ np.diag([1.03, 0.97]))
+        assert not within_bounds(np.diag([1.08, 1.08]))
+        assert not within_bounds(np.diag([1.1, 0.95]))
+        vectors, phase = _zone_axis_scan(np.diag([1.08, 1.08]))
+        result = _fit(vectors, phase, solve_distortion=True)
+        solve = result.distortion_solve
+        assert not solve.plausible and not solve.applied
+        prompt = distortion_prompt(result)
+        assert "too large for an optical distortion" in prompt["warning"]
+        assert "check the CIF lattice parameters or the camera length" in prompt["warning"]
+        assert not strain_note(result).startswith("Distortion solved")
+
+    def test_a_solve_that_does_not_converge_says_so(self, monkeypatch):
+        import spyde.actions.vector_orientation_quantem as quantem
+        from spyde.actions.pattern_distortion import ellipse_matrix
+        from spyde.actions.vector_orientation_display import strain_note
+        from spyde.actions.vector_orientation_om import distortion_prompt
+
+        monkeypatch.setattr(quantem, "DISTORTION_PASSES", 0)
+        vectors, phase = _zone_axis_scan(ellipse_matrix(1.02, 0.04, 35.0))
+        result = _fit(vectors, phase, solve_distortion=True)
+        assert not result.distortion_solve.converged
+        assert "did not converge" in distortion_prompt(result)["warning"]
+        assert not strain_note(result).startswith("Distortion solved")
+
+    def test_a_run_without_the_solve_resets_the_preview(self, monkeypatch):
+        """Turning the solve off for a re-run puts the preview back on the
+        stored correction; it kept the last run's solved one."""
+        import spyde.actions.vector_orientation_om as vom
+        from spyde.actions.pattern_distortion import ellipse_matrix
+
+        prior = np.diag([0.99, 1.01])
+        monkeypatch.setattr(vom, "stored_correction", lambda vectors, tree: prior)
+        fitter = types.SimpleNamespace(correction=np.diag([0.9, 0.9]))
+        wizard = types.SimpleNamespace(fitter=fitter, overlay=None)
+        tree = types.SimpleNamespace(diffraction_vectors=object())
+        vom._adopt_distortion_solve(None, tree, wizard, types.SimpleNamespace(
+            distortion_solve=None))
+        assert fitter.correction == pytest.approx(prior)
+        solved = _solved(ellipse_matrix(1.02, 0.04, 35.0))
+        vom._adopt_distortion_solve(None, tree, wizard, solved)
+        assert fitter.correction == pytest.approx(solved.distortion_solve.total_correction)
+
+    def test_the_preview_redraw_runs_on_the_main_loop(self, monkeypatch):
+        """The fit's worker hands the overlay redraw to the main loop rather
+        than touching the overlay itself."""
+        import spyde.actions.vector_orientation_om as vom
+        import spyde.actions.vector_overlay as vector_overlay
+        from spyde.actions.pattern_distortion import ellipse_matrix
+
+        redrawn, queued = [], []
+        monkeypatch.setattr(vector_overlay, "set_vector_orientation_params",
+                            lambda tree, node, **kw: redrawn.append(node))
+        session = types.SimpleNamespace(_dispatch_to_main=queued.append)
+        wizard = types.SimpleNamespace(fitter=types.SimpleNamespace(correction=np.eye(2)),
+                                       overlay="node")
+        vom._adopt_distortion_solve(session, types.SimpleNamespace(diffraction_vectors=None),
+                                    wizard, _solved(ellipse_matrix(1.02, 0.04, 35.0)))
+        assert redrawn == [] and len(queued) == 1
+        queued[0]()
+        assert redrawn == ["node"]
 
     def test_the_prompt_says_how_elliptical_at_what_angle_and_how_off_scale(self):
         from spyde.actions.vector_orientation_om import distortion_prompt

@@ -68,8 +68,10 @@ def strain_note(result) -> str:
     why positions are blank."""
     solve = getattr(result, "distortion_solve", None)
     blank = "blank = one spot row"
-    if solve is not None and solve.applied:
+    if solve is not None and solve.solved:
         return f"Distortion solved: 0 = mean lattice · {blank}"
+    if solve is not None and solve.applied and not solve.converged:
+        return f"Distortion solve did not converge · {blank}"
     strain = np.asarray(result.strain, float)
     if not np.isfinite(strain[..., :2]).any():
         return "Blank: one row of spots, strain needs two directions"
