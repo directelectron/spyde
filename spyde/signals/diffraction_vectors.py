@@ -8,6 +8,23 @@ from typing import ClassVar, List, Optional
 # importers (orientation_map, dense_diffraction_vectors, tests, …).
 from spyde.signals.ragged_store import RaggedStore, _AxisLite  # noqa: F401
 
+
+def snapshot_axes(axes):
+    """Frozen records of *axes*: the calibration the vector values were
+    measured in.
+
+    Vectors store numbers in their detector's units. Holding the dataset's
+    own axis objects instead tied those numbers to whatever the dataset shows
+    now: the units toggle relabels and rescales the axes in place, so vectors
+    found in Å⁻¹ read as nm⁻¹ afterwards — ten times short — and a scale edit
+    moved every drawn marker off its disk."""
+    if axes is None:
+        return None
+    return [_AxisLite(scale=float(axis.scale), offset=float(axis.offset),
+                      size=int(axis.size), units=str(getattr(axis, "units", "") or ""),
+                      name=str(getattr(axis, "name", "") or ""))
+            for axis in axes]
+
 # Column indices — never use bare integer literals outside this module
 COL_NAV_X     = 0
 COL_NAV_Y     = 1
@@ -241,6 +258,11 @@ class SpyDEDiffractionVectors(RaggedStore):
     # convention commit._stamp_provenance uses, so scripted (spyde.api) results
     # and committed trees carry interchangeable records.
     provenance: Optional[dict] = field(default=None)
+    #: Å⁻¹ per unit of the stored values, fixed when the vectors were found
+    #: (None for vectors that predate it: their axes' label is read instead,
+    #: see ``reciprocal_units.vector_unit_factor``). Needed where the label
+    #: cannot say — vectors found with the detector shown in pixels or mrad.
+    inverse_angstrom_per_unit: Optional[float] = field(default=None)
     _dense_cache: Optional[np.ndarray] = field(default=None, repr=False)
     _kdtree:      Optional[object]     = field(default=None, repr=False)
     _gpu_buffer:  Optional[object]     = field(default=None, repr=False)  # torch.Tensor on CUDA
@@ -260,6 +282,7 @@ class SpyDEDiffractionVectors(RaggedStore):
         ``offsets is nav_offsets[-1]`` relationship unchanged.
         """
         self.flat_buffer = with_all_columns(self.flat_buffer)
+        self.sig_axes = snapshot_axes(self.sig_axes)
         self._packed = self.flat_buffer
         self._columns = None
         self._levels = self.nav_offsets
@@ -929,7 +952,8 @@ class SpyDEDiffractionVectors(RaggedStore):
             )
             for ax in self.sig_axes
         ]
-        meta = dict(params=self.params, sig_axes=axes_meta)
+        meta = dict(params=self.params, sig_axes=axes_meta,
+                    inverse_angstrom_per_unit=self.inverse_angstrom_per_unit)
         np.savez_compressed(
             path,
             flat_buffer=self.flat_buffer,
@@ -962,6 +986,7 @@ class SpyDEDiffractionVectors(RaggedStore):
             kernel_radius_px=kr_px,
             kernel_radius_data=kr_data,
             params=meta.get("params", {}) or {},
+            inverse_angstrom_per_unit=meta.get("inverse_angstrom_per_unit"),
         )
 
     # ── Constructors ──────────────────────────────────────────────────────────

@@ -332,3 +332,32 @@ class TestCifFamilyParity:
 
         with pytest.raises(ValueError, match="reciprocal unit"):
             cif_g_families_for(self._aluminium(), [_Axis()])
+
+
+
+class TestTheVectorsOwnUnits:
+    """Vectors are read in the units they were found in, resolved like the
+    dataset's own axes."""
+
+    @staticmethod
+    def _vectors(units, scale):
+        import types
+        axis = types.SimpleNamespace(units=units, scale=scale, offset=0.0, size=10)
+        return types.SimpleNamespace(sig_axes=[axis, axis])
+
+    @pytest.mark.parametrize("units, scale, expected", [
+        ("A^-1", 0.01, 1.0),
+        ("1/nm", 0.1, 0.1),
+        ("nm^-1", 0.1, 0.1),
+        ("", 0.01, 1.0),         # unlabelled: read as Å⁻¹, as the dataset's are
+        ("px", 0.0079, 1.0),     # pyxem's default label on a calibrated axis
+    ])
+    def test_the_label_decides(self, units, scale, expected):
+        from spyde.reciprocal_units import vector_unit_factor
+        signal = _signal(units="A^-1", scale=0.01)
+        assert vector_unit_factor(self._vectors(units, scale), signal) == pytest.approx(expected)
+
+    def test_a_genuine_pixel_axis_asks_the_dataset(self):
+        from spyde.reciprocal_units import vector_unit_factor
+        signal = _signal(units="1/nm", scale=0.2)      # 0.02 Å⁻¹ per pixel
+        assert vector_unit_factor(self._vectors("px", 1.0), signal) == pytest.approx(0.02)

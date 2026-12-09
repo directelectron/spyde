@@ -361,6 +361,38 @@ def axis_unit_factor(signal) -> float | None:
     return None
 
 
+def vector_unit_factor(vectors, signal) -> float:
+    """Å⁻¹ per unit of the stored *vectors*: the join between them and
+    anything that works in Å⁻¹.
+
+    The factor Find recorded with them when there is one; otherwise read
+    off the vectors' own axes — the calibration their values were measured
+    in, frozen when they were found — never the window's. After the
+    units toggle has put a detector in nm⁻¹, vectors found then are stored in
+    nm⁻¹ while the window they open in is put back in Å⁻¹, and the window's
+    factor read every vector ten times too long. Labels are resolved as for
+    the dataset's own axes (:func:`axis_unit_factor`). *signal* supplies the
+    beam energy an axis in mrad needs, and the answer when the vectors' axes
+    say nothing physical (a genuine pixel axis).
+    """
+    recorded = getattr(vectors, "inverse_angstrom_per_unit", None)
+    if recorded is not None:
+        return float(recorded)
+    axes = list(getattr(vectors, "sig_axes", None) or [])
+    if axes:
+        units = getattr(axes[0], "units", "")
+        factor = _factor_for_axis(units, float(getattr(axes[0], "scale", 1.0)),
+                                  wavelength_angstrom(signal))
+        if factor is not None:
+            return float(factor)
+        if parse_unit(units) == PIXELS:
+            # The values are pixels: one unit is one of the dataset's pixels.
+            scales = inverse_angstrom_scales(signal)
+            if scales:
+                return float(scales[0])
+    return float(axis_unit_factor(signal) or 1.0)
+
+
 def reciprocal_extent(signal) -> float | None:
     """The largest radius that fits inside the detector in EVERY signal
     dimension, in Å⁻¹ — the half-extent of the narrowest axis.

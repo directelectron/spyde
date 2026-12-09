@@ -119,6 +119,9 @@ def to_dense_signal(vecs) -> DenseDiffractionVectors:
     sig.metadata.set_item(f"{META_ROOT}.kernel_radius_data",
                           float(vecs.kernel_radius_data))
     sig.metadata.set_item(f"{META_ROOT}.params", dict(vecs.params or {}))
+    per_unit = getattr(vecs, "inverse_angstrom_per_unit", None)
+    if per_unit is not None:
+        sig.metadata.set_item(f"{META_ROOT}.inverse_angstrom_per_unit", float(per_unit))
     sig.metadata.General.title = "Diffraction Vectors"
     return sig
 
@@ -169,6 +172,7 @@ def from_dense_signal(sig) -> "object":
         kernel_radius_data=float(md["kernel_radius_data"]),
         params=dict(md.get("params", {}) or {}),
         nav_axes=nav_axes,
+        inverse_angstrom_per_unit=md.get("inverse_angstrom_per_unit"),
     )
 
 

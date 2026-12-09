@@ -1,1 +1,0 @@
-Vector Orientation Mapping reads diffraction vectors in the units they were found in. Vectors found with the detector shown in nm⁻¹ were read as Å⁻¹ — ten times too long — by both the crosshair preview and Compute Maps, and Compute Maps ignored the detector's units altogether.
