@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 
 import numpy as np
+import pytest
 import hyperspy.api as hs
 from spyde.tests.migrated.conftest import _settle, close_session, make_session
 
@@ -83,6 +84,32 @@ class TestAxesEdit:
             assert abs(float(axx.offset) - (-2.0)) < 1e-9
             new_origin_px = -float(axx.offset) / float(axx.scale)
             assert abs(new_origin_px - origin_px) < 1e-9
+        finally:
+            close_session(session)
+
+
+    def test_an_overlay_on_the_dataset_does_not_move_the_origin(self):
+        """An overlay node draws with its parent's own axes; the scale edit
+        used to find the edited axis again through it and scale its offset
+        twice."""
+        import hyperspy.api as hs
+        session = make_session()
+        try:
+            s = hs.signals.Signal2D(np.zeros((4, 5, 20, 20), np.float32))
+            s.set_signal_type("electron_diffraction")
+            s.axes_manager._axes[3].scale = 0.1
+            s.axes_manager._axes[3].offset = -1.0   # origin pixel 10
+            session._add_signal(s)
+            _settle(session)
+            plot = _signal_plot(session)
+            tree = plot.signal_tree
+            tree.add_overlay(tree.root, lambda **kwargs: {}, name="probe",
+                             groups={"points": ("circles", {})})
+            axis = tree.root.axes_manager._axes[3]
+            session._set_axis(plot, {"index": 3, "field": "scale", "value": "0.2"})
+            _settle(session)
+            assert float(axis.scale) == pytest.approx(0.2)
+            assert -float(axis.offset) / float(axis.scale) == pytest.approx(10.0)
         finally:
             close_session(session)
 

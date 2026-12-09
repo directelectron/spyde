@@ -221,6 +221,10 @@ def _start_batch(session, plot, src_tree, p: dict, *, overlay_visible: bool = Tr
         # reaches.
         filling="Find Diffraction Vectors",
     )
+    # The dataset the vectors came from, for a tool that corrects its
+    # calibration (Vector Orientation's distortion solve).
+    from spyde.pattern_calibration import remember_source
+    remember_source(new_tree, src_tree)
 
     emit_status("Finding diffraction vectors…")
 

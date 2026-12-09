@@ -185,7 +185,8 @@ def _imshow_view(ax, image, cmap, levels):
 
 def emit_view_figure(window_id: int, image, label: str, *, kind: str = "2d",
                      cmap: str = "gray", levels=None, pick_hook=None,
-                     key=None, axes=None, value_label: str = "") -> str | None:
+                     key=None, axes=None, value_label: str = "",
+                     key_hover_only: bool = True) -> str | None:
     """Emit a single-axis map figure tagged as the named view ``label``. Returns
     the fig id (or None on failure).
 
@@ -200,7 +201,8 @@ def emit_view_figure(window_id: int, image, label: str, *, kind: str = "2d",
     figure it annotates — attaching it here is what makes the IPF colour key
     follow whichever projection chip is on screen, which the old separate
     ``view="ipf_key"`` figure had to fake by floating an iframe over the whole
-    window."""
+    window. ``key_hover_only=False`` keeps a key on screen — for a legend the
+    chip cannot be read without, where the IPF key is a reference to hover."""
     try:
         import anyplotlib as apl
 
@@ -216,7 +218,8 @@ def emit_view_figure(window_id: int, image, label: str, *, kind: str = "2d",
                     IPF_KEY_BG, IPF_KEY_BORDER, IPF_KEY_SIZE,
                 )
                 p.add_key(rgba, corner="bottom-right", size=IPF_KEY_SIZE,
-                          hover_only=True, labels=key_labels, name="ipf_key",
+                          hover_only=bool(key_hover_only), labels=key_labels,
+                          name="ipf_key",
                           bgcolor=IPF_KEY_BG, border=IPF_KEY_BORDER)
             except Exception as e:
                 logger.debug("add_key on view %s failed: %s", label, e)

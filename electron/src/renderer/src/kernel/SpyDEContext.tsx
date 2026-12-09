@@ -1630,6 +1630,8 @@ export function SpyDEProvider({ children }: { children: React.ReactNode }) {
         // subscribe without threading them through the global reducer.
         case 'vom_fit':
         case 'vom_library_ready':
+        case 'vom_distortion':
+        case 'vom_distortion_applied':
         case 'om_library_ready':
         // EBSD Indexing caret: the dictionary-ready ack and the live
         // best-match readout under the crosshair.

@@ -64,6 +64,7 @@ _SPYDE_STAGED_HANDLERS: dict[str, str] = {
     "vom_generate_library": "spyde.actions.vector_orientation_om.vom_generate_library",
     "vom_refine":          "spyde.actions.vector_orientation_om.vom_refine",
     "vom_run":             "spyde.actions.vector_orientation_om.vom_run",
+    "vom_apply_correction": "spyde.actions.vector_orientation_om.vom_apply_correction",
     "strain_open":         "spyde.actions.strain_action.strain_open",
     "strain_set_component": "spyde.actions.strain_action.strain_set_component",
     "strain_set_method":   "spyde.actions.strain_action.strain_set_method",

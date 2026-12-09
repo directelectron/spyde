@@ -1,0 +1,1 @@
+A scale edit in the Axes table no longer moved the origin when an overlay was drawn on the dataset, a stored calibration affine was no longer mirrored on every other azimuthal integration, and the vector orientation library reached the corners of the pattern.

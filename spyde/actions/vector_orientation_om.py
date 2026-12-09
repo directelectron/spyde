@@ -28,6 +28,17 @@ from de_shell.ipc import emit, emit_status
 from spyde.backend.error_details import emit_error, error_details
 from spyde.actions.context import src_plot_tree as _src_plot_tree
 from spyde.actions._common import reciprocal_radius as _reciprocal_radius
+from spyde.actions.vector_orientation_display import (
+    phase_legend_key,
+    pin_note,
+    quality_views,
+    strain_note,
+)
+from spyde.pattern_calibration import (
+    apply_distortion_to_dataset,
+    stored_correction,
+    vectors_source,
+)
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +48,7 @@ DEFAULTS = dict(
     in_plane_resolution=5.0,
     minimum_intensity=1e-4,
     smooth=False,
+    solve_distortion=True,
     rescue_passes=3,
     smooth_orientations=False,
     grain_threshold_deg=5.0,
@@ -106,6 +118,16 @@ class VomWizard(WizardController):
         # Run no longer uses the pose fit.
         "smooth": {
             "name": "Smooth strain (TV)", "type": "bool", "default": False,
+            "tab": "Run",
+        },
+        # On by default: projector lenses leave a pattern a few percent
+        # elliptical and off-scale as a matter of course, and it costs the
+        # fit more than the strain map — rows of reflections slide off their
+        # templates. Solved from every phase together, so it assumes the
+        # scan's average lattice is the CIF's; a scan that is really strained
+        # throughout turns it off.
+        "solve_distortion": {
+            "name": "Solve elliptical distortion", "type": "bool", "default": True,
             "tab": "Run",
         },
         # How many times the neighbour rescue runs over the field: a position
@@ -246,13 +268,14 @@ def vom_generate_library(session, plot, payload) -> None:
             root = tree.root
             vecs = tree.diffraction_vectors
             phases = [phase_from_cif(p) for p in cif_paths]
-            recip_r = _reciprocal_radius(root)
+            names = [str(p.name) for p in phases]
             # No diffsims library: the matcher samples zone axes from the
             # crystal itself and leaves the in-plane angle to an FFT, so a
             # library of per-orientation template spots is not something it
             # reads. Building one anyway cost about 17 s of every Generate.
             from spyde.reciprocal_units import vector_unit_factor
             factor = vector_unit_factor(vecs, root)
+            recip_r = vector_reach(vecs, factor, _reciprocal_radius(root))
 
             # Activate the LIVE refine overlay: the fitted template (green) over
             # the measured vectors (red) under the crosshair (Qt parity). The
@@ -295,8 +318,12 @@ def vom_generate_library(session, plot, payload) -> None:
                     inverse_angstrom_factor=factor,
                     angle_step_zone_axis_deg=float(resolution),
                     angle_step_in_plane_deg=float(in_plane))
+                # The dataset's stored correction, which the peak finder
+                # did not apply, so the preview fits what Run will.
+                fitter.correction = stored_correction(vecs, tree)
                 overlay = attach_quantem_orientation_overlay(
-                    vecs, fitter, tree, on_fit=lambda fit: _emit_vom_fit(wid, fit))
+                    vecs, fitter, tree,
+                    on_fit=lambda fit: _emit_vom_fit(wid, fit, names))
             finally:
                 panel.stop_filling()
             n_orientations = sum(int(m.zone_axes.shape[0]) for m in fitter._maps)
@@ -347,6 +374,30 @@ def vom_generate_library(session, plot, payload) -> None:
 
     from spyde.actions.lifecycle import run_on_worker
     run_on_worker(session, _work, name="vom-generate-library")
+
+
+def vector_reach(vectors, inverse_angstrom_factor: float, fallback: float) -> float:
+    """The largest |g|, in Å⁻¹, a found vector can have: the farthest corner
+    of the vectors' own pattern axes from the zero beam.
+
+    The library has to reach it. Sized to the pattern's smallest half-width
+    instead, as a template library for a whole pattern is, it left every
+    vector in the corners with no reflection to pair with: on a layered Cu-Nb
+    scan a fifth of the unmatched spots, and a coarser orientation map for it
+    (median neighbour misorientation 5.1° against 3.7° reaching the corner).
+    *fallback* (Å⁻¹) is used when the vectors carry no axes of their own.
+    """
+    axes = list(getattr(vectors, "sig_axes", None) or [])[:2]
+    if len(axes) < 2:
+        return float(fallback)
+    try:
+        ends = [(float(axis.offset), float(axis.offset) + (int(axis.size) - 1) * float(axis.scale))
+                for axis in axes]
+    except (TypeError, ValueError, AttributeError):
+        return float(fallback)
+    corner = max(np.hypot(x, y) for x in ends[0] for y in ends[1])
+    reach = float(corner) * float(inverse_angstrom_factor)
+    return reach if np.isfinite(reach) and reach > 0 else float(fallback)
 
 
 def _coarsened_step_note(fitter, phases, requested_step: float) -> str | None:
@@ -463,7 +514,7 @@ def _build_ipf_heatmap(session, src, result, title="Orientation (IPF-Z, live)",
     )
 
 
-def _emit_vom_fit(window_id, fit) -> None:
+def _emit_vom_fit(window_id, fit, phase_names=()) -> None:
     """Stream the live single-pattern fit metrics to the wizard's Refine tab
     (Qt parity: εxx/εyy/εxy + residual + Friedel asymmetry + matched count)."""
     if fit is None:
@@ -494,6 +545,11 @@ def _emit_vom_fit(window_id, fit) -> None:
     friedel = getattr(fit, "friedel_asym", None)
     if friedel is not None:
         message["friedel"] = _number(friedel)
+    if hasattr(fit, "strong_residual"):
+        message["strong_residual"] = _number(fit.strong_residual)
+    index = getattr(fit, "phase_index", None)
+    if index is not None and 0 <= int(index) < len(phase_names):
+        message["phase"] = str(phase_names[int(index)])
     # Only the correlation matcher has these; they are the discriminability the
     # pose fit never offered.
     for name in ("correlation", "reliability"):
@@ -563,6 +619,8 @@ def vom_run(session, plot, payload) -> None:
             fit_params[key] = float(value)
     fit_params["rescue_passes"] = int(
         payload.get("rescue_passes", DEFAULTS["rescue_passes"]))
+    fit_params["solve_distortion"] = bool(
+        payload.get("solve_distortion", DEFAULTS["solve_distortion"]))
     smooth_orientations = bool(payload.get("smooth_orientations",
                                            DEFAULTS["smooth_orientations"]))
     grain_threshold = float(payload.get("grain_threshold_deg",
@@ -603,9 +661,11 @@ def vom_run(session, plot, payload) -> None:
                 emit_status("Vector Orientation: smoothing orientations…")
                 result = smooth_orientation_field(result, threshold_deg=grain_threshold)
             tree.vector_orientation = result
+            _adopt_distortion_solve(session, tree, wiz, result)
             _build_result_windows(session, tree.root, result, smooth=smooth,
                                   ipf_tree=ipf_tree)
             emit_status("Vector Orientation map complete")
+            _emit_distortion_prompt(tree, result, getattr(src, "window_id", None))
         except Exception as e:
             emit_error(f"Compute Maps failed: {e}")
             log.exception("Compute Maps failed")
@@ -620,6 +680,130 @@ def vom_run(session, plot, payload) -> None:
     except Exception:
         unlock_tree(ipf_tree)    # the fit never started, so nothing will
         raise
+
+
+def _adopt_distortion_solve(session, tree, wiz, result) -> None:
+    """Hand the correction Compute Maps used — the stored one and what it
+    solved on top — to the crosshair preview, so the pattern under the
+    crosshair is fitted, and its template drawn, the way the map was. A run
+    that did not solve leaves the preview on the stored correction alone,
+    not on what an earlier run solved."""
+    solve = getattr(result, "distortion_solve", None)
+    wiz.distortion_solve = solve
+    if not hasattr(wiz.fitter, "correction"):
+        return
+    wiz.fitter.correction = (solve.total_correction if solve is not None
+                             else stored_correction(tree.diffraction_vectors, tree))
+    if wiz.overlay is None:
+        return
+
+    def _redraw():
+        try:
+            from spyde.actions.vector_overlay import set_vector_orientation_params
+            set_vector_orientation_params(tree, wiz.overlay)
+        except Exception as e:
+            log.debug("redrawing the preview with the solved distortion failed: %s", e)
+
+    # Overlays are the main loop's; this runs on the fit's worker.
+    dispatch = getattr(session, "_dispatch_to_main", None)
+    if dispatch is not None:
+        dispatch(_redraw)
+    else:
+        _redraw()
+
+
+def distortion_prompt(result) -> dict | None:
+    """What the renderer's prompt needs, or None when there is nothing to
+    say.
+
+    A solved, converged, plausible correction is offered with Apply:
+    ``scale_percent`` is how far the pattern reads over-scaled (positive:
+    every vector too long); ``ellipticity_percent`` its major over minor
+    axis, minus one, along ``angle_deg`` from +kx toward +ky. A solve that
+    did not converge, or found more than optics make, comes back as a
+    ``warning`` instead, with nothing to apply."""
+    from spyde.actions.pattern_distortion import (
+        MAX_ELLIPTICITY,
+        MAX_SCALE_ERROR,
+        ellipse_parameters,
+        symmetric_part,
+    )
+
+    solve = getattr(result, "distortion_solve", None)
+    if solve is None or not solve.passes:
+        return None
+    if not solve.plausible:
+        scale, ellipticity, _angle = ellipse_parameters(symmetric_part(solve.rejected))
+        return {"warning": (
+            f"Solved scale {100 * (scale - 1):+.1f} % / ellipticity "
+            f"{100 * ellipticity:.1f} % is too large for an optical distortion "
+            f"(limits {100 * MAX_SCALE_ERROR:.0f} % / {100 * MAX_ELLIPTICITY:.0f} %); "
+            "check the CIF lattice parameters or the camera length. "
+            "Nothing was corrected.")}
+    if not solve.converged:
+        return {"warning": (
+            f"The distortion solve did not converge in {len(solve.passes) - 1} "
+            "refits; the maps carry its last estimate, and nothing is offered "
+            "for the dataset.")}
+    if not solve.applied:
+        return None
+    scale, ellipticity, angle = solve.parameters()
+    first, last = solve.passes[0], solve.passes[-1]
+    return {
+        "scale_percent": 100.0 * (scale - 1.0),
+        "ellipticity_percent": 100.0 * ellipticity,
+        "angle_deg": angle,
+        "phases": [str(m.get("name", "")) for m in (result.phases_meta or [])],
+        "phases_agree": first.get("phases_agree"),
+        "correlation_before": first.get("correlation_median"),
+        "correlation_after": last.get("correlation_median"),
+        "refits": max(0, len(solve.passes) - 1),
+    }
+
+
+def _emit_distortion_prompt(tree, result, window_id) -> None:
+    prompt = distortion_prompt(result)
+    message = {"type": "vom_distortion", "window_id": window_id,
+               "found": prompt is not None}
+    if prompt is not None:
+        message.update(prompt)
+        source = vectors_source(tree)
+        message["can_apply"] = "warning" not in prompt and source is not None
+        if source is not None:
+            message["dataset"] = source.root.metadata.get_item("General.title", "dataset")
+        elif "warning" not in prompt:
+            message["note"] = ("The dataset these vectors were found on is not open, "
+                               "so the correction cannot be written to it.")
+    emit(message)
+
+
+def vom_apply_correction(session, plot, payload) -> None:
+    """'Apply' on the distortion prompt: correct the dataset the vectors were
+    found on — its scale in the calibration, its ellipse in the calibration
+    affine (see :func:`apply_distortion_to_dataset`). Once per solve: a
+    second Apply would compound the correction."""
+    src, tree = _src_plot_tree(session, plot)
+    window_id = getattr(src, "window_id", None)
+    result = getattr(tree, "vector_orientation", None) if tree is not None else None
+    prompt = distortion_prompt(result) if result is not None else None
+    if prompt is None or "warning" in prompt:
+        emit_error("Distortion: run Compute Maps with Solve elliptical distortion first")
+        return
+    solve = result.distortion_solve
+    if solve.written:
+        emit_status("This correction has already been applied.")
+        emit({"type": "vom_distortion_applied", "window_id": window_id, "ok": True})
+        return
+    source = vectors_source(tree)
+    if source is None:
+        emit_error("The dataset these vectors were found on is closed; "
+                   "the correction cannot be written to it.")
+        return
+    apply_distortion_to_dataset(session, source, solve.distortion)
+    solve.written = True
+    title = source.root.metadata.get_item("General.title", "the dataset")
+    emit({"type": "vom_distortion_applied", "window_id": window_id, "ok": True})
+    emit_status(f"Distortion correction applied to {title}.")
 
 
 def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
@@ -686,7 +870,8 @@ def _fit_field(vecs, wiz, params, *, tree=None, on_band=None):
             angle_step_in_plane_deg=float(getattr(
                 wiz, "in_plane_resolution", DEFAULTS["in_plane_resolution"])),
             device=device_name, progress=_progress, stage=_stage,
-            stopped_flag=stopped_flag, params=params, on_band=on_band)
+            stopped_flag=stopped_flag, params=params, on_band=on_band,
+            calibration=stored_correction(vecs, tree))
     finally:
         if tree is not None and hasattr(tree, "unregister_cancel"):
             tree.unregister_cancel(flag=stopped_flag)
@@ -783,17 +968,29 @@ def _add_phase_chips(tree, src, result, ipf_rgb) -> None:
     from spyde.actions.commit import navigation_extent
     from spyde.actions.views import emit_view_figure, register_views
 
-    views = phase_views(result, ipf_rgb)
-    if not views:
-        return
     signal_plot = next(iter(getattr(tree, "signal_plots", []) or []), None)
     window_id = getattr(signal_plot, "window_id", None)
     if window_id is None:
         return
     axes = navigation_extent(src, np.asarray(ipf_rgb).shape[:2])
-    register_views(window_id, views, append=True, axes=axes)
-    for label, image in views:
-        emit_view_figure(window_id, image, label, kind="2d", axes=axes)
+    views = phase_views(result, ipf_rgb)
+    if views:
+        register_views(window_id, views, append=True, axes=axes)
+        legend = phase_legend_key(result)
+        for label, image in views:
+            emit_view_figure(window_id, image, label, kind="2d", axes=axes,
+                             key=legend if label == "Phase" else None,
+                             key_hover_only=False)
+    # How well each position fitted, beside where and what: a phase map is
+    # only as good as the correlation under it, and an interface or an
+    # amorphous patch shows here first.
+    quality = quality_views(result)
+    register_views(window_id, [(label, image) for label, image, _ in quality],
+                   append=True, axes=axes,
+                   value_labels={label: label.lower() for label, _, _ in quality})
+    for label, image, levels in quality:
+        emit_view_figure(window_id, image, label, kind="2d", cmap="viridis",
+                         levels=levels, axes=axes, value_label=label.lower())
 
 
 def _build_result_windows(session, src, result, *, smooth=False,
@@ -828,7 +1025,7 @@ def _build_strain_window(session, src, result, *, smooth=False) -> None:
     # The fit is fractional; the maps read in percent, like the Strain window.
     maps = {c: strain[..., i] * STRAIN_DISPLAY_SCALE[c]
             for i, c in enumerate(components)}
-    commit_result_tree(
+    tree = commit_result_tree(
         session, title=f"{base} — Strain",
         primary=maps["exx"], primary_label=STRAIN_TITLES["exx"],
         views=[(STRAIN_TITLES[c], maps[c]) for c in components[1:]],
@@ -837,3 +1034,4 @@ def _build_strain_window(session, src, result, *, smooth=False) -> None:
         provenance={"action": "Vector Orientation Mapping",
                     "source_title": base, "params": {"smooth": bool(smooth)}},
     )
+    pin_note(tree, strain_note(result))

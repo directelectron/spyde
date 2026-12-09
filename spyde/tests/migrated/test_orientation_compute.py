@@ -483,3 +483,37 @@ class TestChunking:
         assert sum(pieces) == sum(stored) and max(pieces) <= 16
         edges = set(np.cumsum(pieces))
         assert set(np.cumsum(stored)) <= edges
+
+
+class TestTheStoredAffineSurvivesIntegration:
+    """pyxem 0.21 negates the calibration affine's off-diagonal in place
+    while it builds its polar geometry, so each integration mirrored the
+    stored ellipse; spyde.external.pyxem.affine_copy has it work on a copy.
+    An odd number of integrations is the test: an even number flips it back."""
+
+    def test_an_odd_number_of_integrations_leaves_the_affine(self):
+        import hyperspy.api as hs
+
+        from spyde.external import apply_all
+
+        apply_all(force=True)
+        signal = hs.signals.Signal2D(np.zeros((1, 1, 32, 32), np.float32))
+        signal.set_signal_type("electron_diffraction")
+        for axis in signal.axes_manager.signal_axes:
+            axis.scale, axis.offset, axis.units = 0.02, -0.32, "A^-1"
+        affine = np.array([[1.0, 0.02, 0.0], [0.03, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        signal.calibration.affine = affine.copy()
+        for npt_azim in (16, 17, 18):
+            signal.get_azimuthal_integral2d(npt=8, npt_azim=npt_azim, inplace=False)
+        assert np.asarray(signal.calibration.affine) == pytest.approx(affine)
+
+    def test_the_patch_is_idempotent(self):
+        import pyxem.utils._azimuthal_integrations as integrations
+        import pyxem.utils.calibration as calibration
+
+        from spyde.external.pyxem.affine_copy import apply
+
+        assert apply() and apply()
+        assert calibration._get_control_points is integrations._get_control_points
+        original = integrations._get_control_points._spyde_original
+        assert getattr(original, "_spyde_original", None) is None, "wrapped twice"

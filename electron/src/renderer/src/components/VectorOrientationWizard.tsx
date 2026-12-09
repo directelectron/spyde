@@ -12,7 +12,11 @@
  *               and Å⁻¹ on the wire, as the schema declares them.
  *   4 Run     — fit every position with Refine's settings → `vom_run` (IPF-Z +
  *               εxx/εyy/εxy windows). No strain cap: the matcher solves the
- *               deformation in closed form and has nothing to bound.
+ *               deformation in closed form and has nothing to bound. With
+ *               "Solve elliptical distortion" the run solves the pattern's
+ *               scale and ellipse from every paired peak and refits; when it
+ *               had to, a prompt offers to correct the dataset with it
+ *               (`vom_apply_correction`).
  */
 import React from 'react'
 import { WizardShell, TabRow, Field, NumInput, Slider, Check, S } from './WizardShell'
@@ -31,10 +35,30 @@ interface Props {
 }
 
 interface VomFit {
-  ok: boolean; exx?: number; eyy?: number; exy?: number
-  residual?: number; friedel?: number | null; matched?: number
+  ok: boolean; exx?: number | null; eyy?: number | null; exy?: number | null
+  residual?: number | null; friedel?: number | null; matched?: number
   // The same distance over the matched peaks alone; null with none matched.
   matched_residual?: number | null
+  // Over the strong diffracted peaks only: the number that says whether the
+  // bright spots sit on the template (faint disks the simulation leaves out
+  // inflate `residual` on a fit that is right).
+  strong_residual?: number | null
+  correlation?: number | null; reliability?: number | null
+  phase?: string
+}
+
+// The distortion solve's offer, as `vom_distortion` sends it.
+interface VomDistortion {
+  found: boolean
+  scale_percent?: number; ellipticity_percent?: number; angle_deg?: number
+  phases?: string[]; phases_agree?: boolean | null
+  dataset?: string
+  // Nothing to apply: the solve did not converge or found more than optics make.
+  warning?: string
+  // False when there is nothing to apply, or nowhere to write it.
+  can_apply?: boolean
+  // Why it cannot be written (the dataset the vectors came from is closed).
+  note?: string
 }
 
 // Per-window wizard state, kept OUTSIDE the component so it survives the
@@ -46,6 +70,9 @@ interface VomSaved {
   pairDistance: number; sigmaExcitation: number
   smooth: boolean; rescuePasses: number
   smoothOrientations: boolean; grainThreshold: number; libReady: boolean
+  solveDistortion: boolean
+  // The last run's offer, so closing and reopening the caret keeps it.
+  distortionPrompt: VomDistortion | null
 }
 const _vomStore = new Map<number, VomSaved>()
 
@@ -64,6 +91,9 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   const [smoothOrientations, setSmoothOrientations] = React.useState(saved?.smoothOrientations ?? false)
   const [grainThreshold, setGrainThreshold] = React.useState(saved?.grainThreshold ?? 5.0)
   const [libReady, setLibReady] = React.useState(saved?.libReady ?? false)
+  const [solveDistortion, setSolveDistortion] = React.useState(saved?.solveDistortion ?? true)
+  const [distortionPrompt, setDistortionPrompt] = React.useState<VomDistortion | null>(
+    saved?.distortionPrompt ?? null)
   const [fit, setFit] = React.useState<VomFit | null>(null)
   // Null until something has been run: the phases' own state says what is next.
   const [status, setStatus] = React.useState<string | null>(
@@ -76,9 +106,10 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   React.useEffect(() => {
     _vomStore.set(windowId, { tab, voltage, resolution, inPlaneResolution, minInt,
       pairDistance, sigmaExcitation, smooth, rescuePasses,
-      smoothOrientations, grainThreshold, libReady })
+      smoothOrientations, grainThreshold, libReady, solveDistortion, distortionPrompt })
   }, [windowId, tab, voltage, resolution, inPlaneResolution, minInt, pairDistance,
-      sigmaExcitation, smooth, rescuePasses, smoothOrientations, grainThreshold, libReady])
+      sigmaExcitation, smooth, rescuePasses, smoothOrientations, grainThreshold, libReady,
+      solveDistortion, distortionPrompt])
 
   // Debounced live refine — a pending refine is cancelled on unmount so
   // vom_refine can't fire at a torn-down preview mid-debounce.
@@ -104,6 +135,20 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
   // Live single-pattern fit readout streamed from the backend overlay.
   useWizardEvent('spyde:vom_fit', windowId, (d) => {
     setFit(d as unknown as VomFit)
+  })
+
+  // Sent at the end of every run; one that corrected the pattern's
+  // distortion offers to keep the correction.
+  useWizardEvent('spyde:vom_distortion', windowId, (d) => {
+    const offer = d as unknown as VomDistortion
+    setDistortionPrompt(offer.found ? offer : null)
+    setStatus(!offer.found ? 'Maps ready.'
+      : offer.warning ? 'Maps ready: the distortion solve needs a look.'
+        : 'Maps ready: distortion solved and refitted.')
+  })
+  useWizardEvent('spyde:vom_distortion_applied', windowId, () => {
+    setDistortionPrompt(null)
+    setStatus('Distortion correction applied to the dataset.')
   })
 
   const generate = () => {
@@ -134,10 +179,13 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
     setStatus('Computing orientation + strain maps…')
     sendAction('vom_run', { pair_distance: pairDistance, sigma_excitation: sigmaExcitation, smooth,
       rescue_passes: rescuePasses, smooth_orientations: smoothOrientations,
-      grain_threshold_deg: grainThreshold }, windowId)
+      grain_threshold_deg: grainThreshold, solve_distortion: solveDistortion }, windowId)
+    setDistortionPrompt(null)
   }
 
-  const pct = (v?: number) => (v === undefined ? '—' : `${(v * 100).toFixed(2)}%`)
+  // A strain the fit could not solve (one row of spots) arrives as null.
+  const pct = (v?: number | null) => (v == null ? '—' : `${(v * 100).toFixed(2)}%`)
+  const num = (v?: number | null, digits = 2) => (v == null ? '—' : v.toFixed(digits))
 
   return (
     <WizardShell testid="vector-orientation-wizard" title="Vector Orientation Mapping" posStyle={caretPos}
@@ -145,6 +193,12 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
       statusError={statusError}>
       <TabRow tabs={TABS} active={tab} onSelect={setTab} testid={(t) => `vom-tab-${t}`}
         locked={(t) => (t === 'Refine' || t === 'Run') && !libReady} />
+
+      {distortionPrompt && (
+        <DistortionPrompt offer={distortionPrompt}
+          onApply={() => sendAction('vom_apply_correction', {}, windowId)}
+          onDismiss={() => setDistortionPrompt(null)} />
+      )}
 
       {tab === 'Load' && (
         <div style={S.page}>
@@ -184,11 +238,22 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
             unpaired, too large and one spot claims its neighbours. Excitation σ
             is how far off the Ewald sphere a reflection may sit and still be
             treated as excited. Defaults 0.05 and 0.04 Å⁻¹.</div>
-          <div data-testid="vom-strain-readout" style={S.hint}>
-            {fit && fit.ok
-              ? `εxx=${pct(fit.exx)}  εyy=${pct(fit.eyy)}  εxy=${pct(fit.exy)}  ·  resid=${fit.residual?.toFixed(4)}  matched=${fit.matched}  matched resid=${fit.matched_residual?.toFixed(4) ?? '–'}`
-              : 'No fit yet — move the crosshair to a pattern with ≥5 vectors.'}
-          </div>
+          {fit && fit.ok ? (
+            <div data-testid="vom-strain-readout" style={S.hint}>
+              <div data-testid="vom-fit-quality">
+                <b>{fit.phase ?? '—'}</b>{`  ·  correlation ${num(fit.correlation)}  ·  reliability ${num(fit.reliability)}`}
+              </div>
+              <div data-testid="vom-fit-spots">{`${fit.matched ?? 0} matched, off by ${num(fit.matched_residual, 3)}  ·  `
+                + `strong spots off by ${num(fit.strong_residual, 3)} Å⁻¹`}</div>
+              <div>{fit.exx == null
+                ? 'Strain: — (one row of spots; strain needs two directions)'
+                : `εxx ${pct(fit.exx)}  εyy ${pct(fit.eyy)}  εxy ${pct(fit.exy)}`}</div>
+            </div>
+          ) : (
+            <div data-testid="vom-strain-readout" style={S.hint}>
+              No fit yet — move the crosshair to a pattern with ≥5 vectors.
+            </div>
+          )}
         </div>
       )}
 
@@ -197,6 +262,11 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
           <div style={S.hint}>Fits every position with the settings from Refine,
             then opens the orientation map and the strain maps.</div>
           <Check testid="vom-smooth" checked={smooth} onChange={setSmooth} label="Smooth strain (TV)" />
+          <Check testid="vom-solve-distortion" checked={solveDistortion}
+            onChange={setSolveDistortion} label="Solve elliptical distortion" />
+          <div style={S.hint}>Corrects the pattern's scale and ellipse from every
+            matched spot, all phases together, and refits. Assumes the average
+            lattice is unstrained.</div>
           <Check testid="vom-smooth-orientations" checked={smoothOrientations}
             onChange={setSmoothOrientations} label="Smooth orientations" />
           {smoothOrientations && (
@@ -220,5 +290,55 @@ export function VectorOrientationWizard({ caretPos, windowId, sendAction, onClos
         </div>
       )}
     </WizardShell>
+  )
+}
+
+
+/** The distortion offer: how elliptical and how off-scale the pattern is,
+ *  whether the phases agree, and Apply to correct the dataset with it.
+ *  Non-modal — the maps are already corrected either way; this only decides
+ *  whether the dataset keeps the correction. */
+function DistortionPrompt({ offer, onApply, onDismiss }: {
+  offer: VomDistortion; onApply: () => void; onDismiss: () => void
+}) {
+  // Apply once: a second click would compound the correction (the backend
+  // refuses it too).
+  const [applying, setApplying] = React.useState(false)
+  const scale = offer.scale_percent ?? 0
+  const ellipticity = offer.ellipticity_percent ?? 0
+  const phases = offer.phases ?? []
+  const agreement = phases.length > 1 && offer.phases_agree != null
+    ? `${phases.join(' and ')} ${offer.phases_agree ? 'agree' : 'disagree'}`
+    : null
+  const shape = ellipticity >= 0.05
+    ? `${ellipticity.toFixed(1)}% elliptical at ${Math.round(offer.angle_deg ?? 0)}°`
+    : 'not elliptical'
+  return (
+    <div data-testid="vom-distortion-prompt" style={{
+      margin: '6px 0', padding: '6px 8px', borderRadius: 4,
+      border: `1px solid ${offer.warning ? '#fab387' : 'var(--accent, #89b4fa)'}`,
+      background: offer.warning ? 'rgba(250,179,135,0.10)' : 'rgba(137,180,250,0.10)',
+      fontSize: 11, lineHeight: 1.4,
+    }}>
+      {offer.warning ? (
+        <div data-testid="vom-distortion-warning">{offer.warning}</div>
+      ) : (
+        <>
+          <div>
+            Pattern looks {shape} and {Math.abs(scale).toFixed(1)}%{' '}
+            {scale >= 0 ? 'over' : 'under'}-scaled{agreement ? ` (${agreement})` : ''}.
+            {offer.can_apply ? ` Correct ${offer.dataset ?? 'the dataset'}?` : ''}
+          </div>
+          <div style={{ opacity: 0.7 }}>{offer.note ?? 'Assumes the average lattice is unstrained.'}</div>
+        </>
+      )}
+      <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+        {offer.can_apply && (
+          <button data-testid="vom-distortion-apply" style={S.primary} disabled={applying}
+            onClick={() => { setApplying(true); onApply() }}>Apply</button>
+        )}
+        <button data-testid="vom-distortion-dismiss" onClick={onDismiss}>Dismiss</button>
+      </div>
+    </div>
   )
 }

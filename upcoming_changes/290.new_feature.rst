@@ -1,0 +1,1 @@
+Vector Orientation Mapping solved a pattern's elliptical distortion and scale from every matched spot, refitted with them corrected and offered to write the correction to the dataset, and its results gained a phase legend, Correlation and Reliability chips, a crosshair readout naming the phase, and a note on the strain map.
