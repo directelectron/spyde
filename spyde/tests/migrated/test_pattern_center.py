@@ -76,7 +76,7 @@ def _signal_plot(session):
     return next(p for p in session._plots if not p.is_navigator and p.plot_state is not None)
 
 
-def _capture(call):
+def _capture(call, kind="axes_info"):
     import de_shell.ipc as ipc_mod
     captured, original = [], ipc_mod.emit
     ipc_mod.emit = captured.append
@@ -84,7 +84,7 @@ def _capture(call):
         call()
     finally:
         ipc_mod.emit = original
-    return [m for m in captured if m.get("type") == "axes_info"]
+    return captured if kind is None else [m for m in captured if m.get("type") == kind]
 
 
 class TestDock:
@@ -143,17 +143,16 @@ class TestDock:
     @pytest.mark.parametrize("field, value", [("pc_y", "nan"), ("pc_x", "inf"),
                                               ("pc_z", "0"), ("pc_z", "-0.4")])
     def test_a_value_indexing_cannot_use_is_refused(self, session, field, value):
-        import de_shell.ipc as ipc_mod
         plot = _signal_plot(session)
         before = pattern_center.read(plot.signal_tree.root)
-        errors, original = [], ipc_mod.emit_error
-        ipc_mod.emit_error = errors.append
-        try:
-            rows = _capture(lambda: session._set_pattern_center(
-                plot, {"field": field, "value": value}))
-        finally:
-            ipc_mod.emit_error = original
-        assert errors
+        # Read the refusal off what reaches the renderer, not off a helper's
+        # name: errors carry their details through error_details.emit_error,
+        # which sends them on the same channel as every other message.
+        messages = _capture(lambda: session._set_pattern_center(
+            plot, {"field": field, "value": value}), kind=None)
+        errors = [m for m in messages if m.get("type") == "error"]
+        rows = [m for m in messages if m.get("type") == "axes_info"]
+        assert [m["text"] for m in errors] == [pattern_center.REFUSED]
         for node in plot.signal_tree.walk():
             assert pattern_center.read(node.signal) == pytest.approx(before)
         # The row is sent again, so the dock shows the recorded value.
